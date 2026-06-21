@@ -1,0 +1,56 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}EcoMonitor - Monitoramento Ambiental{% endblock %}</title>
+    
+    <!-- CSS Links -->
+    <link rel="stylesheet" href="{% static 'css/variables.css' %}">
+    <link rel="stylesheet" href="{% static 'css/base.css' %}">
+    <link rel="stylesheet" href="{% static 'css/components.css' %}">
+    {% block extra_css %}{% endblock %}
+</head>
+<body>
+
+    <header class="app-header">
+        <div class="container header-content">
+            <a class="brand" href="{% url 'dashboard' %}">
+                <span class="brand-icon">🌱</span>
+                <span>EcoMonitor</span>
+            </a>
+
+            <nav class="nav-pill">
+                <a href="{% url 'dashboard' %}" class="nav-link {% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
+                <a href="{% url 'analysis' %}" class="nav-link {% if request.resolver_match.url_name == 'analysis' %}active{% endif %}">Análise</a>
+            </nav>
+
+            <div class="connection-status" id="connectionStatus">
+                <span class="status-dot"></span>
+                <span id="connectionStatusText">ESP Conectado</span>
+            </div>
+        </div>
+    </header>
+
+    <main class="container">
+        {% block content %}{% endblock %}
+    </main>
+
+    <!-- Chart.js CDN -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    
+    <!-- ESP32 Connection Configs -->
+    <script>
+        window.ESP32_API_URL = "{{ ESP32_API_URL }}";
+        window.ESP32_API_ENDPOINT = "{{ ESP32_API_ENDPOINT }}";
+    </script>
+    
+    <!-- Base Config & API client -->
+    <script src="{% static 'js/config.js' %}"></script>
+    <script src="{% static 'js/api.js' %}"></script>
+    <script src="{% static 'js/charts.js' %}"></script>
+    
+    {% block extra_js %}{% endblock %}
+</body>
+</html>

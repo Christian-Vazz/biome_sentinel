@@ -1,0 +1,128 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Dashboard - EcoMonitor{% endblock %}
+
+{% block extra_css %}
+<link rel="stylesheet" href="{% static 'css/dashboard.css' %}">
+{% endblock %}
+
+{% block content %}
+<div class="page-title-section">
+    <h2 class="page-title">Dashboard</h2>
+    <p class="page-subtitle">Leituras em tempo real dos sensores ambientais</p>
+</div>
+
+<!-- Critical Fire Alert Banner (Shown dynamically when flame_detected = true) -->
+<div class="alert-banner" id="flameAlertBanner" style="display: none;">
+    <span class="alert-banner-icon">🚨</span>
+    <span><strong>Alerta crítico:</strong> Chama detectada! Verifique a área de monitoramento imediatamente.</span>
+</div>
+
+<!-- 4 Real-time cards -->
+<div class="dashboard-grid">
+    <!-- Temperature Card -->
+    <div class="card">
+        <div class="card-top">
+            <span class="icon-bubble orange">🌡️</span>
+            <span class="badge success" id="tempBadge">Normal</span>
+        </div>
+        <div class="sensor-name">Temperatura</div>
+        <div class="sensor-value-row">
+            <span class="sensor-value" id="tempValue">--.-</span>
+            <span class="sensor-unit">°C</span>
+        </div>
+        <div class="sensor-trend" id="tempTrend">
+            <span>--</span>
+        </div>
+    </div>
+
+    <!-- Humidity Card -->
+    <div class="card">
+        <div class="card-top">
+            <span class="icon-bubble blue">💧</span>
+            <span class="badge success" id="humidityBadge">Normal</span>
+        </div>
+        <div class="sensor-name">Humidade Relativa</div>
+        <div class="sensor-value-row">
+            <span class="sensor-value" id="humidityValue">--.-</span>
+            <span class="sensor-unit">%</span>
+        </div>
+        <div class="sensor-trend" id="humidityTrend">
+            <span>--</span>
+        </div>
+    </div>
+
+    <!-- Gas Card -->
+    <div class="card">
+        <div class="card-top">
+            <span class="icon-bubble purple">💨</span>
+            <span class="badge success" id="gasBadge">Normal</span>
+        </div>
+        <div class="sensor-name">Gás / Fumaça</div>
+        <div class="sensor-value-row">
+            <span class="sensor-value" id="gasValue">---</span>
+            <span class="sensor-unit">ppm</span>
+        </div>
+        <div class="sensor-trend" id="gasTrend">
+            <span>--</span>
+        </div>
+    </div>
+
+    <!-- Flame Card -->
+    <div class="card">
+        <div class="card-top">
+            <span class="icon-bubble red">🔥</span>
+            <span class="badge success" id="flameBadge">Seguro</span>
+        </div>
+        <div class="sensor-name">Presença de Chama</div>
+        <div class="sensor-value-row">
+            <span class="sensor-value" id="flameValue">NÃO</span>
+        </div>
+        <div class="sensor-trend" id="flameTrend">
+            <span>Sem ocorrências</span>
+        </div>
+    </div>
+</div>
+
+<!-- 24h General Chart -->
+<div class="card chart-card">
+    <div class="chart-header">
+        <div class="chart-title-area">
+            <span class="chart-title">Visão Geral — Últimas 24h</span>
+            <span class="chart-subtitle">Temperatura, humidade e gás registrados hoje</span>
+        </div>
+        <a href="{% url 'analysis' %}" class="btn btn-secondary">📊 Ver detalhes</a>
+    </div>
+    <div class="chart-wrapper">
+        <canvas id="overviewChart"></canvas>
+    </div>
+</div>
+
+<!-- Bottom summary sections -->
+<div class="summary-title-section">
+    <h3 class="summary-title">Resumo das Últimas 24h</h3>
+</div>
+<div class="summary-grid">
+    <div class="summary-card">
+        <span class="summary-label">Temp. Máxima</span>
+        <span class="summary-value" id="summaryMaxTemp">--.- °C</span>
+    </div>
+    <div class="summary-card">
+        <span class="summary-label">Humidade Mínima</span>
+        <span class="summary-value" id="summaryMinHum">--.- %</span>
+    </div>
+    <div class="summary-card">
+        <span class="summary-label">Pico de Gás</span>
+        <span class="summary-value" id="summaryMaxGas">--- ppm</span>
+    </div>
+    <div class="summary-card">
+        <span class="summary-label">Alertas de Chama</span>
+        <span class="summary-value" id="summaryFlameCount">--</span>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script src="{% static 'js/dashboard.js' %}"></script>
+{% endblock %}

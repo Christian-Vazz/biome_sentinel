@@ -1,0 +1,19 @@
+:root {
+  --bg-page: #eef6ed;
+  --bg-card: #ffffff;
+  --green-dark: #1f3a2b;
+  --green-main: #2f7d57;
+  --green-soft: #e2edde;
+  --green-border: #bfd4c8;
+  --text-main: #1f3327;
+  --text-muted: #64766a;
+  --orange: #ff8a3d;
+  --blue: #3b8cff;
+  --purple: #9156ff;
+  --red: #ff3b48;
+  --success-bg: #e9fbf2;
+  --danger-bg: #fff1f1;
+  --radius-lg: 18px;
+  --radius-md: 14px;
+  --shadow-soft: 0 8px 24px rgba(31, 58, 43, 0.08);
+}

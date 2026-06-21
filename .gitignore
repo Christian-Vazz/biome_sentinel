@@ -216,3 +216,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+*.env
+__pycache__
+__pycache__/
+*.pyc
+*.pyc
+.vscode
+.idea
+.idea/*
+staticfiles
+staticfiles/
+*.sqlite3

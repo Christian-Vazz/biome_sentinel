@@ -1,0 +1,250 @@
+import datetime
+from unittest.mock import patch
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from django.urls import reverse
+from rest_framework import status
+
+from apps.sensors.models import SensorReading
+from apps.sensors.serializers import SensorReadingSerializer
+from apps.sensors.services import reading_service, summary_service
+from apps.sensors.services.esp32_client import ESP32ConnectionError
+
+class SensorReadingModelTest(TestCase):
+    databases = {'default', 'fallback'}
+
+    def test_model_creation(self):
+        reading = SensorReading.objects.create(
+            temperature_c=25.5,
+            humidity_percent=60.0,
+            gas_value=120.0,
+            gas_limit=400.0,
+            gas_detected=False,
+            flame_detected=False,
+            alarm_active=False,
+            esp_ip="192.168.1.100",
+            esp_online=True,
+            raw_payload={"mock": "data"}
+        )
+        self.assertEqual(reading.temperature_c, 25.5)
+        self.assertTrue(reading.esp_online)
+        self.assertIn("Leitura", str(reading))
+
+class SensorServicesTest(TestCase):
+    databases = {'default', 'fallback'}
+
+    def test_normalize_payload_alerts(self):
+        # 1. Test normal case
+        payload_normal = {
+            "temperatura": 24.0,
+            "umidade": 50.0,
+            "gas": 100,
+            "limite_gas": 400,
+            "gas_detectado": False,
+            "chama_detectada": False,
+            "alarme": False,
+            "ip": "192.168.0.105"
+        }
+        norm_normal = reading_service.normalize_payload(payload_normal)
+        self.assertEqual(norm_normal["temperature_c"], 24.0)
+        self.assertFalse(norm_normal["gas_detected"])
+        self.assertFalse(norm_normal["flame_detected"])
+        self.assertFalse(norm_normal["alarm_active"])
+
+        # 2. Test gas alert case (gas > limit)
+        payload_gas_alert = {
+            "temperatura": 25.0,
+            "umidade": 50.0,
+            "gas": 450, # above 400 limit
+            "limite_gas": 400,
+            "gas_detectado": True,
+            "chama_detectada": False,
+            "alarme": True,
+            "ip": "192.168.0.105"
+        }
+        norm_gas = reading_service.normalize_payload(payload_gas_alert)
+        self.assertTrue(norm_gas["gas_detected"])
+        self.assertTrue(norm_gas["alarm_active"])
+
+        # 3. Test flame alert case
+        payload_flame_alert = {
+            "temperatura": 26.0,
+            "umidade": 50.0,
+            "gas": 120,
+            "limite_gas": 400,
+            "gas_detectado": False,
+            "chama_detectada": True,
+            "alarme": True,
+            "ip": "192.168.0.105"
+        }
+        norm_flame = reading_service.normalize_payload(payload_flame_alert)
+        self.assertTrue(norm_flame["flame_detected"])
+        self.assertTrue(norm_flame["alarm_active"])
+
+    @override_settings(
+        TEMPERATURE_ALERT_LIMIT=28.0,
+        HUMIDITY_MIN_LIMIT=40.0,
+        DEFAULT_GAS_LIMIT=400.0
+    )
+    def test_statistics_summary(self):
+        # Create mock readings for the last 3 hours to verify statistical aggregates
+        now = timezone.now()
+        
+        # Hour 1: Normal
+        r1 = SensorReading.objects.create(
+            temperature_c=25.0, humidity_percent=55.0, gas_value=100.0, gas_limit=400.0,
+            gas_detected=False, flame_detected=False, alarm_active=False, esp_online=True
+        )
+        r1.created_at = now - datetime.timedelta(hours=2)
+        r1.save()
+
+        # Hour 2: High Temp Alert (>28)
+        r2 = SensorReading.objects.create(
+            temperature_c=30.0, humidity_percent=45.0, gas_value=120.0, gas_limit=400.0,
+            gas_detected=False, flame_detected=False, alarm_active=False, esp_online=True
+        )
+        r2.created_at = now - datetime.timedelta(hours=1)
+        r2.save()
+
+        # Hour 3: Gas and Flame alert, low humidity (<40)
+        r3 = SensorReading.objects.create(
+            temperature_c=27.0, humidity_percent=35.0, gas_value=450.0, gas_limit=400.0,
+            gas_detected=True, flame_detected=True, alarm_active=True, esp_online=True
+        )
+        r3.created_at = now
+        r3.save()
+
+        # Call get_summary
+        summary = summary_service.get_summary(hours=24)
+        
+        # Assert aggregates
+        self.assertEqual(summary["temperature"]["min"], 25.0)
+        self.assertEqual(summary["temperature"]["max"], 30.0)
+        self.assertEqual(summary["temperature"]["avg"], 27.3)
+        self.assertEqual(summary["temperature"]["alert_hours"], 1) # Hour 2 had 30.0 > 28
+
+        self.assertEqual(summary["humidity"]["min"], 35.0)
+        self.assertEqual(summary["humidity"]["below_min_hours"], 1) # Hour 3 had 35 < 40
+
+        self.assertEqual(summary["gas"]["max"], 450.0)
+        self.assertEqual(summary["gas"]["alert_hours"], 1) # Hour 3 had 450 > 400
+        
+        self.assertEqual(summary["flame"]["occurrences"], 1) # Hour 3 had flame
+        self.assertEqual(summary["flame"]["safe_hours"], 1) # Only Hour 1 had no alerts at all
+
+    def test_sync_fallback_to_mysql(self):
+        # 1. Create a reading in the fallback database
+        fallback_reading = SensorReading.objects.using('fallback').create(
+            temperature_c=22.0,
+            humidity_percent=55.0,
+            gas_value=120.0,
+            gas_limit=400.0,
+            gas_detected=False,
+            flame_detected=False,
+            alarm_active=False,
+            esp_ip="192.168.0.105",
+            esp_online=True,
+            raw_payload={"sync_test": "hello"}
+        )
+        
+        # Verify it exists in fallback but NOT in default
+        self.assertEqual(SensorReading.objects.using('fallback').count(), 1)
+        self.assertEqual(SensorReading.objects.using('default').count(), 0)
+        
+        # 2. Call the synchronization logic directly
+        reading_service.sync_fallback_to_mysql()
+        
+        # Verify it has been copied to default and deleted from fallback
+        self.assertEqual(SensorReading.objects.using('fallback').count(), 0)
+        self.assertEqual(SensorReading.objects.using('default').count(), 1)
+        
+        synced_reading = SensorReading.objects.using('default').first()
+        self.assertEqual(synced_reading.temperature_c, 22.0)
+        self.assertEqual(synced_reading.raw_payload, {"sync_test": "hello"})
+
+class SensorEndpointsTest(TestCase):
+    databases = {'default', 'fallback'}
+
+    def test_health_check_endpoint(self):
+        url = reverse('health_check')
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data, {"status": "ok"})
+
+    @patch('apps.sensors.services.esp32_client.fetch_esp32_data')
+    def test_current_reading_endpoint_success(self, mock_fetch):
+        # Configure mock return
+        mock_fetch.return_value = {
+            "temperatura": 26.5,
+            "umidade": 65.0,
+            "gas": 150,
+            "limite_gas": 400,
+            "gas_detectado": False,
+            "chama_detectada": False,
+            "alarme": False,
+            "ip": "192.168.0.105"
+        }
+        
+        url = reverse('current_reading')
+        response = self.client.get(url)
+        
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertTrue(response.data["esp_online"])
+        self.assertEqual(response.data["reading"]["temperature_c"], 26.5)
+        
+        # Verify db insert
+        self.assertEqual(SensorReading.objects.filter(esp_online=True).count(), 1)
+
+    @patch('apps.sensors.services.esp32_client.fetch_esp32_data')
+    def test_current_reading_endpoint_offline(self, mock_fetch):
+        # Configure mock to raise connection error
+        mock_fetch.side_effect = ESP32ConnectionError("ESP32 timeout")
+        
+        # Pre-seed database with a previous reading
+        SensorReading.objects.create(
+            temperature_c=25.0, humidity_percent=60.0, gas_value=100.0, gas_limit=400.0,
+            gas_detected=False, flame_detected=False, alarm_active=False, esp_ip="192.168.0.105", esp_online=True
+        )
+        
+        url = reverse('current_reading')
+        response = self.client.get(url)
+        
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(response.data["esp_online"])
+        self.assertEqual(response.data["last_reading"]["temperature_c"], 25.0)
+
+    @patch('apps.sensors.services.esp32_client.fetch_esp32_data')
+    def test_manual_collect_endpoint(self, mock_fetch):
+        mock_fetch.return_value = {
+            "temperatura": 27.2,
+            "umidade": 58.4,
+            "gas": 95,
+            "limite_gas": 400,
+            "gas_detectado": False,
+            "chama_detectada": False,
+            "alarme": False,
+            "ip": "192.168.0.105"
+        }
+        
+        url = reverse('collect_reading')
+        response = self.client.post(url)
+        
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertTrue(response.data["success"])
+        self.assertEqual(response.data["data"]["temperature_c"], 27.2)
+
+    @patch('apps.sensors.services.esp32_client.fetch_esp32_data')
+    def test_collect_sensor_data_command_offline_deduplication(self, mock_fetch):
+        from django.core.management import call_command
+        mock_fetch.side_effect = ESP32ConnectionError("ESP32 timeout")
+
+        # Initial database state: 0 readings
+        self.assertEqual(SensorReading.objects.count(), 0)
+
+        # First command run when offline: should create an offline record
+        call_command('collect_sensor_data')
+        self.assertEqual(SensorReading.objects.filter(esp_online=False).count(), 1)
+
+        # Second command run: should NOT create another offline record since it's already offline
+        call_command('collect_sensor_data')
+        self.assertEqual(SensorReading.objects.filter(esp_online=False).count(), 1)
