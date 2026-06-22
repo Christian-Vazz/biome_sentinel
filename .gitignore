@@ -226,5 +226,7 @@ __pycache__/
 .idea
 .idea/*
 staticfiles
-staticfiles/
+staticfiles/    
 *.sqlite3
+*.exe
+EcoMonitor.exe
