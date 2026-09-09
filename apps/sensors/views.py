@@ -60,14 +60,15 @@ def current_reading(request):
 @api_view(['GET'])
 def readings_history(request):
     """
-    Retorna leituras históricas agrupadas.
+    Retorna leituras históricas agrupadas por intervalo (ex: '15m', '1h', '30m').
     """
     try:
         hours = int(request.query_params.get('hours', 24))
     except ValueError:
         hours = 24
         
-    data = summary_service.get_hourly_readings(hours=hours)
+    interval = request.query_params.get('interval', '15m')
+    data = summary_service.get_interval_readings(hours=hours, interval=interval)
     return Response(data, status=status.HTTP_200_OK)
 
 @api_view(['GET'])

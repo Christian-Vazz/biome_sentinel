@@ -2,69 +2,203 @@
 #include <WebServer.h>
 #include <DHT.h>
 
-#define DHTTYPE DHT11
+/*
+ * =========================================================================
+ * SISTEMA SENTINELA DE BIOMAS - FIRMWARE REFINADO ESP32
+ * =========================================================================
+ * Recursos:
+ * - Sobreamostragem (Oversampling) e média aparada para sensor de gás MQ-2
+ * - Filtro de confirmação digital (anti-ruído/debounce) para sensor de chama
+ * - Tratamento seguro de leituras DHT11 com retenção de último valor válido
+ * - Reconexão automática e não-bloqueante de Wi-Fi
+ * - Padrão sonoro pulsante no buzzer por tipo de evento
+ * - API REST local em /dados com CORS habilitado e métricas adicionais
+ * =========================================================================
+ */
 
-// Wi-Fi da sua casa/empresa
+// --- CONFIGURAÇÃO DE REDE WI-FI ---
 const char* ssid = "VALDIR_2G.";
 const char* password = "11095622VA";
 
-// Rede criada pelo ESP32 caso não consiga conectar no Wi-Fi
-const char* ap_ssid = "ESP32_API";
-const char* ap_password = "12345678";
+// Rede de emergência (Modo Access Point) caso não consiga conectar
+const char* ap_ssid = "SENTINELA_ESP32";
+const char* ap_password = "sentinela1234";
 
-// Pinos
-const byte pin_mq2 = 33;
-const byte pin_buzzer = 22;
-const byte DHTPIN = 18;
-const byte pin_sensor_chamas = 13;
+// --- MAPEAMENTO DE PINOS (GPIO) ---
+const byte PIN_MQ2 = 33;            // Entrada Analógica do MQ-2
+const byte PIN_BUZZER = 22;         // Saída Digital do Buzzer
+const byte PIN_DHT = 18;            // Barramento Digital do DHT11
+const byte PIN_CHAMA = 13;          // Entrada Digital do Sensor de Chama (LOW = fogo)
 
-DHT dht(DHTPIN, DHTTYPE);
+// --- DEFINIÇÃO DE SENSORES E SERVIDOR ---
+#define DHTTYPE DHT11
+DHT dht(PIN_DHT, DHTTYPE);
 WebServer server(80);
 
-unsigned long tempoAnterior = 0;
+// --- CONFIGURAÇÕES DE LIMITES E AMOSTRAGEM ---
+const int LIMITE_GAS_PADRAO = 400; // Limite de gás (escala 0-1023)
+const int INTERVALO_LEITURA_MS = 1000; // Ciclo de atualização
+const int INTERVALO_DHT_MS = 2000;     // Ciclo mínimo do DHT11
 
+// --- VARIÁVEIS DE ESTADO DO SENSOR ---
 int valorGas = 0;
-float umidade = 0;
-float temperatura = 0;
+float umidade = 0.0;
+float temperatura = 0.0;
+bool dhtInicializado = false;
 
 bool chamaDetectada = false;
 bool gasDetectado = false;
 bool alarmeAtivo = false;
 
-const int limiteGas = 400;
+// Variáveis de temporização
+unsigned long ultimoCicloLeitura = 0;
+unsigned long ultimoCicloDHT = 0;
+unsigned long ultimoCicloWiFi = 0;
+unsigned long ultimoCicloBuzzer = 0;
+bool estadoBuzzer = false;
+
+// =========================================================================
+// FUNÇÕES DE LEITURA REFINADA E FILTRAGEM
+// =========================================================================
+
+/**
+ * Realiza sobreamostragem (16 amostras) com média aparada (trimmed mean)
+ * descartando os extremos para eliminar ruídos de chaveamento do ADC do ESP32.
+ */
+int lerGasFiltrado() {
+  const int NUM_AMOSTRAS = 16;
+  int amostras[NUM_AMOSTRAS];
+
+  for (int i = 0; i < NUM_AMOSTRAS; i++) {
+    amostras[i] = analogRead(PIN_MQ2);
+    delayMicroseconds(400);
+  }
+
+  // Ordenação simples por inserção
+  for (int i = 1; i < NUM_AMOSTRAS; i++) {
+    int chave = amostras[i];
+    int j = i - 1;
+    while (j >= 0 && amostras[j] > chave) {
+      amostras[j + 1] = amostras[j];
+      j--;
+    }
+    amostras[j + 1] = chave;
+  }
+
+  // Média descartando os 4 menores e os 4 maiores valores
+  long soma = 0;
+  for (int i = 4; i < 12; i++) {
+    soma += amostras[i];
+  }
+  int leituraMedia = soma / 8;
+
+  // Converte escala ADC ESP32 (0-4095) para escala padrão do sistema (0-1023)
+  int valorMapeado = map(leituraMedia, 0, 4095, 0, 1023);
+  return constrain(valorMapeado, 0, 1023);
+}
+
+/**
+ * Filtro de confirmação digital para o sensor óptico de chama.
+ * Exige confirmação em múltiplas amostras rápidas para evitar falsos alarmes
+ * causados por iluminação artificial ou variações elétricas.
+ */
+bool lerChamaFiltrada() {
+  int contagemFogo = 0;
+  const int TESTES = 5;
+
+  for (int i = 0; i < TESTES; i++) {
+    // Sensor de chama típico: LOW = chama detectada, HIGH = sem chama
+    if (digitalRead(PIN_CHAMA) == LOW) {
+      contagemFogo++;
+    }
+    delayMicroseconds(200);
+  }
+
+  // Exige ao menos 3 amostras confirmando detecção
+  return contagemFogo >= 3;
+}
+
+/**
+ * Atualiza leituras do DHT11 respeitando o tempo de resposta do sensor
+ * e protegendo os dados de envio contra valores espúrios (0.0 ou NaN).
+ */
+void atualizarDHT() {
+  float h = dht.readHumidity();
+  float t = dht.readTemperature();
+
+  if (!isnan(h) && h > 0.0 && h <= 100.0) {
+    umidade = h;
+    dhtInicializado = true;
+  }
+
+  if (!isnan(t) && t > -20.0 && t < 85.0) {
+    temperatura = t;
+    dhtInicializado = true;
+  }
+}
+
+/**
+ * Gerencia o buzzer de alarme em modo pulsante não-bloqueante.
+ */
+void gerenciarAlarmeSonoro() {
+  if (!alarmeAtivo) {
+    digitalWrite(PIN_BUZZER, LOW);
+    estadoBuzzer = false;
+    return;
+  }
+
+  unsigned long agora = millis();
+  // Se for chama: pulso rápido e urgente (120ms). Se for apenas gás: pulso moderado (400ms)
+  unsigned long intervaloPulso = chamaDetectada ? 120 : 400;
+
+  if (agora - ultimoCicloBuzzer >= intervaloPulso) {
+    ultimoCicloBuzzer = agora;
+    estadoBuzzer = !estadoBuzzer;
+    digitalWrite(PIN_BUZZER, estadoBuzzer ? HIGH : LOW);
+  }
+}
+
+// =========================================================================
+// ROTAS HTTP E API REST
+// =========================================================================
 
 void adicionarCORS() {
   server.sendHeader("Access-Control-Allow-Origin", "*");
   server.sendHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type, X-Requested-With");
 }
 
 void handleRoot() {
   adicionarCORS();
-
   String json = "{";
-  json += "\"mensagem\":\"API ESP32 funcionando\",";
-  json += "\"rota\":\"/dados\"";
+  json += "\"sistema\":\"Sentinela de Biomas\",";
+  json += "\"status\":\"operacional\",";
+  json += "\"rota_dados\":\"/dados\",";
+  json += "\"uptime_s\":" + String(millis() / 1000);
   json += "}";
-
-  server.send(200, "application/json", json);
+  server.send(200, "application/json; charset=utf-8", json);
 }
 
 void handleDados() {
   adicionarCORS();
 
+  int rssi = WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0;
+  String ipStr = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : WiFi.softAPIP().toString();
+
   String json = "{";
   json += "\"temperatura\":" + String(temperatura, 1) + ",";
   json += "\"umidade\":" + String(umidade, 1) + ",";
   json += "\"gas\":" + String(valorGas) + ",";
-  json += "\"limite_gas\":" + String(limiteGas) + ",";
+  json += "\"limite_gas\":" + String(LIMITE_GAS_PADRAO) + ",";
   json += "\"gas_detectado\":" + String(gasDetectado ? "true" : "false") + ",";
   json += "\"chama_detectada\":" + String(chamaDetectada ? "true" : "false") + ",";
   json += "\"alarme\":" + String(alarmeAtivo ? "true" : "false") + ",";
-  json += "\"ip\":\"" + WiFi.localIP().toString() + "\"";
+  json += "\"ip\":\"" + ipStr + "\",";
+  json += "\"rssi_dbm\":" + String(rssi) + ",";
+  json += "\"uptime_s\":" + String(millis() / 1000);
   json += "}";
 
-  server.send(200, "application/json", json);
+  server.send(200, "application/json; charset=utf-8", json);
 }
 
 void handleOptions() {
@@ -74,121 +208,132 @@ void handleOptions() {
 
 void handleNotFound() {
   adicionarCORS();
-
-  String json = "{";
-  json += "\"erro\":\"Rota nao encontrada\",";
-  json += "\"rotas_disponiveis\":[\"/\", \"/dados\"]";
-  json += "}";
-
-  server.send(404, "application/json", json);
+  String json = "{\"erro\":\"Rota nao encontrada\",\"rotas_disponiveis\":[\"/\", \"/dados\"]}";
+  server.send(404, "application/json; charset=utf-8", json);
 }
 
-void conectarWiFi() {
+// =========================================================================
+// CONECTIVIDADE WI-FI RESILIENTE
+// =========================================================================
+
+void verificarWiFi() {
+  if (WiFi.status() == WL_CONNECTED) {
+    return;
+  }
+
+  unsigned long agora = millis();
+  if (agora - ultimoCicloWiFi < 15000) {
+    return; // Aguarda 15s antes de nova tentativa não-bloqueante
+  }
+  ultimoCicloWiFi = agora;
+
+  Serial.println("[Wi-Fi] Tentando reconectar ao Wi-Fi...");
+  WiFi.reconnect();
+}
+
+void conectarWiFiInicial() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(ssid, password);
 
   Serial.println();
-  Serial.println("Conectando ao Wi-Fi...");
+  Serial.print("[Wi-Fi] Conectando a ");
+  Serial.print(ssid);
 
-  unsigned long inicioTentativa = millis();
-
-  while (WiFi.status() != WL_CONNECTED && millis() - inicioTentativa < 15000) {
-    delay(500);
+  unsigned long inicio = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - inicio < 12000) {
+    delay(400);
     Serial.print(".");
   }
 
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println();
-    Serial.println("Wi-Fi conectado!");
-    Serial.print("IP do ESP32: ");
+    Serial.println("[Wi-Fi] Conexão estabelecida com sucesso!");
+    Serial.print("[Wi-Fi] IP local: ");
     Serial.println(WiFi.localIP());
   } else {
     Serial.println();
-    Serial.println("Falha ao conectar no Wi-Fi.");
-    Serial.println("Iniciando modo Access Point...");
-
-    WiFi.mode(WIFI_AP);
+    Serial.println("[Wi-Fi] Falha na conexão principal. Ativando Access Point de emergência...");
+    WiFi.mode(WIFI_AP_STA);
     WiFi.softAP(ap_ssid, ap_password);
-
-    Serial.print("Rede criada: ");
+    Serial.print("[Wi-Fi AP] SSID: ");
     Serial.println(ap_ssid);
-    Serial.print("Senha: ");
-    Serial.println(ap_password);
-    Serial.print("IP do ESP32 no modo AP: ");
+    Serial.print("[Wi-Fi AP] IP: ");
     Serial.println(WiFi.softAPIP());
   }
 }
 
+// =========================================================================
+// SETUP E LOOP PRINCIPAL
+// =========================================================================
+
 void setup() {
   Serial.begin(115200);
-  delay(1000);
+  delay(500);
 
+  Serial.println("\n--- Iniciando Sentinela ESP32 ---");
+
+  // Configura atenuação do ADC para suportar leitura de tensão até 3.3V
+  analogSetAttenuation(ADC_11db);
+
+  // Inicialização de pinos
+  pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_CHAMA, INPUT);
+  digitalWrite(PIN_BUZZER, LOW);
+
+  // Inicialização de sensores
   dht.begin();
+  delay(1000);
+  atualizarDHT();
 
-  pinMode(pin_buzzer, OUTPUT);
-  pinMode(pin_sensor_chamas, INPUT);
+  // Conexão de rede
+  conectarWiFiInicial();
 
-  digitalWrite(pin_buzzer, LOW);
-
-  conectarWiFi();
-
+  // Endpoints do WebServer
   server.on("/", HTTP_GET, handleRoot);
   server.on("/dados", HTTP_GET, handleDados);
-
   server.on("/", HTTP_OPTIONS, handleOptions);
   server.on("/dados", HTTP_OPTIONS, handleOptions);
-
   server.onNotFound(handleNotFound);
 
   server.begin();
-
-  Serial.println("Servidor HTTP iniciado.");
-  Serial.println("Teste no navegador:");
-  Serial.println("http://IP_DO_ESP32/dados");
+  Serial.println("[HTTP] Servidor iniciado. Endpoint ativo em: /dados");
 }
 
 void loop() {
+  // Atendimento a requisições Web
   server.handleClient();
 
-  if (millis() - tempoAnterior >= 2000) {
-    tempoAnterior = millis();
+  // Verificação e recuperação não-bloqueante de Wi-Fi
+  verificarWiFi();
 
-    int leituraGas = analogRead(pin_mq2);
-    valorGas = map(leituraGas, 0, 4095, 0, 1023);
+  unsigned long agora = millis();
 
-    umidade = dht.readHumidity();
-    temperatura = dht.readTemperature();
+  // Ciclo do sensor DHT11 (a cada 2 segundos)
+  if (agora - ultimoCicloDHT >= INTERVALO_DHT_MS) {
+    ultimoCicloDHT = agora;
+    atualizarDHT();
+  }
 
-    if (isnan(umidade)) {
-      umidade = 0;
-    }
+  // Ciclo principal de sensoriamento (a cada 1 segundo)
+  if (agora - ultimoCicloLeitura >= INTERVALO_LEITURA_MS) {
+    ultimoCicloLeitura = agora;
 
-    if (isnan(temperatura)) {
-      temperatura = 0;
-    }
+    // Leituras filtradas com alta precisão
+    valorGas = lerGasFiltrado();
+    chamaDetectada = lerChamaFiltrada();
 
-    byte valorSensorChamas = digitalRead(pin_sensor_chamas);
-
-    // Conforme seu código original:
-    // 1 = sem chamas
-    // 0 = chama detectada
-    chamaDetectada = valorSensorChamas == LOW;
-
-    gasDetectado = valorGas >= limiteGas;
-
+    gasDetectado = valorGas >= LIMITE_GAS_PADRAO;
     alarmeAtivo = gasDetectado || chamaDetectada;
 
-    digitalWrite(pin_buzzer, alarmeAtivo ? HIGH : LOW);
-
-    Serial.print("Temp: ");
-    Serial.print(temperatura);
-    Serial.print(" °C | Umidade: ");
-    Serial.print(umidade);
-    Serial.print(" % | Gas: ");
-    Serial.print(valorGas);
-    Serial.print(" | Chama: ");
-    Serial.print(chamaDetectada ? "SIM" : "NAO");
-    Serial.print(" | Alarme: ");
-    Serial.println(alarmeAtivo ? "ATIVO" : "OFF");
+    // Log serial limpo para depuração
+    Serial.printf("Temp: %.1f °C | Hum: %.1f %% | Gas: %d | Chama: %s | Alarme: %s\n",
+                  temperatura,
+                  umidade,
+                  valorGas,
+                  chamaDetectada ? "SIM [FOGO]" : "NAO",
+                  alarmeAtivo ? "ATIVO" : "OFF");
   }
+
+  // Gerenciamento de pulso sonoro
+  gerenciarAlarmeSonoro();
 }

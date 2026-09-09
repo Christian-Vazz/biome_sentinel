@@ -1,33 +1,101 @@
 /**
- * Charting utilities using Chart.js
+ * Charting utilities using Chart.js with top-value label rendering
  */
 window.EcoMonitorCharts = (function() {
     // Custom global settings for charts
     const colors = {
         orange: {
             border: 'rgb(255, 138, 61)',
-            bg: 'rgba(255, 138, 61, 0.1)'
+            bg: 'rgba(255, 138, 61, 0.12)',
+            solid: 'rgb(255, 138, 61)'
         },
         blue: {
             border: 'rgb(59, 140, 255)',
-            bg: 'rgba(59, 140, 255, 0.1)'
+            bg: 'rgba(59, 140, 255, 0.12)',
+            solid: 'rgb(59, 140, 255)'
         },
         purple: {
             border: 'rgb(145, 86, 255)',
-            bg: 'rgba(145, 86, 255, 0.1)'
+            bg: 'rgba(145, 86, 255, 0.12)',
+            solid: 'rgb(145, 86, 255)'
         },
         red: {
-            border: 'rgb(255, 59, 72)',
-            bg: 'rgba(255, 59, 72, 0.15)',
-            solid: 'rgb(255, 59, 72)'
+            border: 'rgb(239, 68, 68)',
+            bg: 'rgba(239, 68, 68, 0.85)',
+            solid: 'rgb(239, 68, 68)'
+        },
+        green: {
+            border: 'rgba(34, 197, 94, 0.8)',
+            bg: 'rgba(34, 197, 94, 0.25)',
+            solid: 'rgb(34, 197, 94)'
         },
         grid: 'rgba(100, 118, 106, 0.08)',
         text: '#64766a'
     };
 
+    /**
+     * Custom Chart.js plugin to draw values right on top of bars
+     */
+    const barTopLabelsPlugin = {
+        id: 'barTopLabels',
+        afterDatasetsDraw(chart) {
+            const { ctx, data } = chart;
+            ctx.save();
+
+            chart.data.datasets.forEach((dataset, datasetIndex) => {
+                if (dataset.type === 'line' && chart.config.type !== 'bar') return;
+                const meta = chart.getDatasetMeta(datasetIndex);
+                if (meta.hidden) return;
+
+                meta.data.forEach((element, index) => {
+                    const val = dataset.data[index];
+                    if (val === null || val === undefined) return;
+
+                    const isFlame = dataset.label && dataset.label.includes('Chama');
+                    let text = val;
+                    if (typeof val === 'number') {
+                        text = Number.isInteger(val) ? val.toString() : val.toFixed(1);
+                    }
+
+                    ctx.font = 'bold 11px Outfit, Inter, sans-serif';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'bottom';
+
+                    if (isFlame) {
+                        ctx.fillStyle = val > 0 ? '#ef4444' : '#64766a';
+                    } else {
+                        ctx.fillStyle = dataset.borderColor || '#1f3a2b';
+                    }
+
+                    // Position above the bar or point
+                    const x = element.x;
+                    const y = element.y - 4;
+                    ctx.fillText(text, x, y);
+                });
+            });
+
+            ctx.restore();
+        }
+    };
+
+    // Register plugin globally
+    Chart.register(barTopLabelsPlugin);
+
     const commonOptions = {
+        animation: {
+            duration: 350
+        },
         responsive: true,
         maintainAspectRatio: false,
+        layout: {
+            padding: {
+                top: 20 // Space for top labels
+            }
+        },
+        interaction: {
+            mode: 'index',
+            intersect: false
+        },
         plugins: {
             legend: {
                 display: true,
@@ -45,7 +113,7 @@ window.EcoMonitorCharts = (function() {
                 }
             },
             tooltip: {
-                backgroundColor: 'rgba(31, 58, 43, 0.95)',
+                backgroundColor: 'rgba(23, 43, 32, 0.95)',
                 titleFont: {
                     family: "'Outfit', sans-serif",
                     size: 13,
@@ -90,11 +158,27 @@ window.EcoMonitorCharts = (function() {
     };
 
     /**
-     * Creates the overview chart displaying temperature, humidity, and gas.
+     * Creates or seamlessly updates the overview chart.
      */
-    function createOverviewChart(canvasId, labels, tempData, humData, gasData) {
-        const ctx = document.getElementById(canvasId).getContext('2d');
-        
+    function createOverviewChart(canvasId, labels, tempData, humData, gasData, existingChart = null) {
+        const canvas = document.getElementById(canvasId);
+        if (!canvas) return null;
+
+        const chart = existingChart || Chart.getChart(canvasId);
+        if (chart && chart.data && chart.data.datasets.length >= 3) {
+            chart.data.labels = labels;
+            chart.data.datasets[0].data = tempData;
+            chart.data.datasets[1].data = humData;
+            chart.data.datasets[2].data = gasData;
+            chart.update('none'); // Update smoothly without flickering
+            return chart;
+        }
+
+        if (chart) {
+            chart.destroy();
+        }
+
+        const ctx = canvas.getContext('2d');
         return new Chart(ctx, {
             type: 'line',
             data: {
@@ -109,6 +193,7 @@ window.EcoMonitorCharts = (function() {
                         borderWidth: 3,
                         pointRadius: 3,
                         pointHoverRadius: 6,
+                        spanGaps: true,
                         yAxisID: 'y'
                     },
                     {
@@ -120,6 +205,7 @@ window.EcoMonitorCharts = (function() {
                         borderWidth: 3,
                         pointRadius: 3,
                         pointHoverRadius: 6,
+                        spanGaps: true,
                         yAxisID: 'y'
                     },
                     {
@@ -131,12 +217,32 @@ window.EcoMonitorCharts = (function() {
                         borderWidth: 3,
                         pointRadius: 3,
                         pointHoverRadius: 6,
+                        spanGaps: true,
                         yAxisID: 'yGas'
                     }
                 ]
             },
             options: {
                 ...commonOptions,
+                plugins: {
+                    ...commonOptions.plugins,
+                    tooltip: {
+                        ...commonOptions.plugins.tooltip,
+                        callbacks: {
+                            label: function(context) {
+                                const val = context.raw;
+                                if (val === null || val === undefined) return `${context.dataset.label}: Sem dados`;
+                                if (context.dataset.yAxisID === 'yGas') {
+                                    return `💨 ${context.dataset.label}: ${Math.round(val)} ppm`;
+                                }
+                                if (context.datasetIndex === 0) {
+                                    return `🌡️ ${context.dataset.label}: ${Number(val).toFixed(1)} °C`;
+                                }
+                                return `💧 ${context.dataset.label}: ${Number(val).toFixed(1)} %`;
+                            }
+                        }
+                    }
+                },
                 scales: {
                     x: commonOptions.scales.x,
                     y: {
@@ -153,7 +259,7 @@ window.EcoMonitorCharts = (function() {
                         ...commonOptions.scales.y,
                         position: 'right',
                         grid: {
-                            drawOnChartArea: false // prevent duplicate grid lines
+                            drawOnChartArea: false
                         },
                         title: {
                             display: true,
@@ -168,12 +274,29 @@ window.EcoMonitorCharts = (function() {
     }
 
     /**
-     * Creates a line chart for a single sensor metric (temperature, humidity, or gas)
-     * with a dashed warning threshold line.
+     * Creates or seamlessly updates a single metric line chart.
      */
-    function createSingleLineChart(canvasId, labels, data, label, colorKey, thresholdValue, thresholdLabel) {
-        const ctx = document.getElementById(canvasId).getContext('2d');
-        const theme = colors[colorKey];
+    function createSingleLineChart(canvasId, labels, data, label, colorKey, thresholdValue, thresholdLabel, unit = '', existingChart = null) {
+        const canvas = document.getElementById(canvasId);
+        if (!canvas) return null;
+
+        const chart = existingChart || Chart.getChart(canvasId);
+        if (chart && chart.data && chart.data.datasets.length >= 1) {
+            chart.data.labels = labels;
+            chart.data.datasets[0].data = data;
+            if (chart.data.datasets[1] && thresholdValue !== undefined && thresholdValue !== null) {
+                chart.data.datasets[1].data = Array(labels.length).fill(thresholdValue);
+            }
+            chart.update('none'); // Update smoothly without flickering
+            return chart;
+        }
+
+        if (chart) {
+            chart.destroy();
+        }
+
+        const ctx = canvas.getContext('2d');
+        const theme = colors[colorKey] || colors.orange;
         
         const datasets = [
             {
@@ -185,7 +308,8 @@ window.EcoMonitorCharts = (function() {
                 borderWidth: 3,
                 fill: true,
                 pointRadius: 3,
-                pointHoverRadius: 6
+                pointHoverRadius: 6,
+                spanGaps: true
             }
         ];
 
@@ -193,7 +317,7 @@ window.EcoMonitorCharts = (function() {
         if (thresholdValue !== undefined && thresholdValue !== null) {
             const thresholdData = Array(labels.length).fill(thresholdValue);
             datasets.push({
-                label: thresholdLabel || 'Limite de Alerta',
+                label: thresholdLabel || `Limite (${thresholdValue}${unit})`,
                 data: thresholdData,
                 borderColor: colors.red.border,
                 borderWidth: 2,
@@ -210,45 +334,108 @@ window.EcoMonitorCharts = (function() {
                 labels: labels,
                 datasets: datasets
             },
-            options: commonOptions
+            options: {
+                ...commonOptions,
+                plugins: {
+                    ...commonOptions.plugins,
+                    tooltip: {
+                        ...commonOptions.plugins.tooltip,
+                        callbacks: {
+                            label: function(context) {
+                                const val = context.raw;
+                                if (val === null || val === undefined) return `${context.dataset.label}: Sem dados`;
+                                if (context.datasetIndex === 1) {
+                                    return `⚠️ ${context.dataset.label}`;
+                                }
+                                const formatted = typeof val === 'number' ? (Number.isInteger(val) ? val : val.toFixed(1)) : val;
+                                return `${context.dataset.label}: ${formatted}${unit}`;
+                            }
+                        }
+                    }
+                }
+            }
         });
     }
 
     /**
-     * Creates a bar chart for flame detection intervals.
+     * Creates or seamlessly updates a flame occurrence bar chart.
      */
-    function createFlameBarChart(canvasId, labels, data) {
-        const ctx = document.getElementById(canvasId).getContext('2d');
-        
+    function createFlameBarChart(canvasId, labels, data, existingChart = null) {
+        const canvas = document.getElementById(canvasId);
+        if (!canvas) return null;
+
+        const maxVal = Math.max(0, ...data.map(v => v || 0));
+        const yMax = Math.max(maxVal + 2, 4);
+        const backgroundColors = data.map(v => (v > 0 ? colors.red.bg : colors.green.bg));
+        const borderColors = data.map(v => (v > 0 ? colors.red.border : colors.green.border));
+
+        const chart = existingChart || Chart.getChart(canvasId);
+        if (chart && chart.data && chart.data.datasets.length >= 1) {
+            chart.data.labels = labels;
+            chart.data.datasets[0].data = data;
+            chart.data.datasets[0].backgroundColor = backgroundColors;
+            chart.data.datasets[0].borderColor = borderColors;
+            if (chart.options.scales && chart.options.scales.y) {
+                chart.options.scales.y.max = yMax;
+            }
+            chart.update('none'); // Update smoothly without flickering
+            return chart;
+        }
+
+        if (chart) {
+            chart.destroy();
+        }
+
+        const ctx = canvas.getContext('2d');
         return new Chart(ctx, {
             type: 'bar',
             data: {
                 labels: labels,
                 datasets: [{
-                    label: 'Chama Detectada (0 = Não / 1 = Sim)',
+                    label: 'Detecções de Chama (Ocorrências no Período)',
                     data: data,
-                    backgroundColor: colors.red.bg,
-                    borderColor: colors.red.border,
+                    backgroundColor: backgroundColors,
+                    borderColor: borderColors,
                     borderWidth: 2,
-                    borderRadius: 4,
-                    barThickness: 16
+                    borderRadius: 6,
+                    barThickness: Math.min(28, Math.max(12, Math.floor(400 / (labels.length || 1))))
                 }]
             },
             options: {
                 ...commonOptions,
+                plugins: {
+                    ...commonOptions.plugins,
+                    tooltip: {
+                        ...commonOptions.plugins.tooltip,
+                        callbacks: {
+                            label: function(context) {
+                                const val = context.raw || 0;
+                                if (val > 0) {
+                                    return `🚨 ALERTA: ${val} detecção(ões) de chama no período`;
+                                }
+                                return '✔️ Seguro: 0 detecções';
+                            }
+                        }
+                    }
+                },
                 scales: {
                     x: commonOptions.scales.x,
                     y: {
                         ...commonOptions.scales.y,
                         min: 0,
-                        max: 1.2,
+                        max: yMax,
                         ticks: {
                             stepSize: 1,
+                            precision: 0,
                             callback: function(value) {
-                                if (value === 0) return 'Não';
-                                if (value === 1) return 'Sim';
-                                return '';
+                                return value + ' det.';
                             }
+                        },
+                        title: {
+                            display: true,
+                            text: 'Qtd. Detecções',
+                            color: colors.text,
+                            font: { family: "'Outfit', sans-serif", size: 11, weight: 'bold' }
                         }
                     }
                 }

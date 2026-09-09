@@ -27,8 +27,15 @@ load_dotenv(BASE_DIR / '.env')
 SECRET_KEY = os.getenv('SECRET_KEY', 'django-insecure-default-secret-key-change-me')
 DEBUG = os.getenv('DEBUG', 'True') == 'True'
 
-allowed_hosts_raw = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1')
+allowed_hosts_raw = os.getenv('ALLOWED_HOSTS', 'localhost,127.0.0.1,testserver')
 ALLOWED_HOSTS = [host.strip() for host in allowed_hosts_raw.split(',') if host.strip()]
+if 'testserver' not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append('testserver')
+if '*' not in ALLOWED_HOSTS and DEBUG:
+    ALLOWED_HOSTS.append('localhost')
+    ALLOWED_HOSTS.append('127.0.0.1')
+    ALLOWED_HOSTS.append('0.0.0.0')
+
 
 # Application definition
 INSTALLED_APPS = [
@@ -76,29 +83,47 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 # Database
-# Default: MySQL. Fallback: SQLite.
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.mysql',
-        'NAME': os.getenv('DB_NAME', 'ecomonitor'),
-        'USER': os.getenv('DB_USER', 'root'),
-        'PASSWORD': os.getenv('DB_PASSWORD', ''),
-        'HOST': os.getenv('DB_HOST', '127.0.0.1'),
-        'PORT': os.getenv('DB_PORT', '3306'),
-        'OPTIONS': {
-            'charset': 'utf8mb4',
-            'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
+# Default: MySQL (if USE_SQLITE is False/not set) or SQLite (if USE_SQLITE is True).
+use_sqlite = os.getenv('USE_SQLITE', 'False').lower() in ('true', '1', 'yes')
+
+if use_sqlite:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        },
+        'fallback': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
         }
-    },
-    'fallback': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
     }
-}
+else:
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.mysql',
+            'NAME': os.getenv('DB_NAME', 'sentinela'),
+            'USER': os.getenv('DB_USER', 'root'),
+            'PASSWORD': os.getenv('DB_PASSWORD', ''),
+            'HOST': os.getenv('DB_HOST', '127.0.0.1'),
+            'PORT': os.getenv('DB_PORT', '3306'),
+            'OPTIONS': {
+                'charset': 'utf8mb4',
+                'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
+            }
+        },
+        'fallback': {
+            'ENGINE': 'django.db.backends.sqlite3',
+            'NAME': BASE_DIR / 'db.sqlite3',
+        }
+    }
 
 # SQLite test override to speed up automated tests
 if 'test' in sys.argv:
     DATABASES['default'] = {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': BASE_DIR / 'db.sqlite3',
+    }
+    DATABASES['fallback'] = {
         'ENGINE': 'django.db.backends.sqlite3',
         'NAME': BASE_DIR / 'db.sqlite3',
     }
@@ -135,11 +160,12 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 # Default primary key field type
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
-# ESP32 & Sensors Config
-ESP32_API_BASE_URL = os.getenv('ESP32_API_BASE_URL', 'http://192.168.0.105')
+# ESP32 & Sensors Config (Loaded from .env)
+ESP32_API_BASE_URL = os.getenv('ESP32_API_BASE_URL', 'http://192.168.1.28')
 ESP32_DATA_ENDPOINT = os.getenv('ESP32_DATA_ENDPOINT', '/dados')
-ESP32_TIMEOUT_SECONDS = int(os.getenv('ESP32_TIMEOUT_SECONDS', '3'))
+ESP32_TIMEOUT_SECONDS = int(os.getenv('ESP32_TIMEOUT_SECONDS', '2'))
 
 DEFAULT_GAS_LIMIT = float(os.getenv('DEFAULT_GAS_LIMIT', '400.0'))
-TEMPERATURE_ALERT_LIMIT = float(os.getenv('TEMPERATURE_ALERT_LIMIT', '28.0'))
+TEMPERATURE_ALERT_LIMIT = float(os.getenv('TEMPERATURE_ALERT_LIMIT', '30.0'))
 HUMIDITY_MIN_LIMIT = float(os.getenv('HUMIDITY_MIN_LIMIT', '40.0'))
+

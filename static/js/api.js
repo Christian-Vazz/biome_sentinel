@@ -62,7 +62,7 @@
     // Export API functions to the window object
     window.EcoMonitorAPI = {
         getCurrentReading: () => makeRequest('/sensors/current/'),
-        getReadings: (hours = 24, interval = '1h') => makeRequest('/sensors/readings/', { hours, interval }),
+        getReadings: (hours = 24, interval = '15m') => makeRequest('/sensors/readings/', { hours, interval }),
         getSummary: (hours = 24) => makeRequest('/sensors/summary/', { hours }),
         getStatus: () => makeRequest('/sensors/status/'),
         forceCollect: (payload = {}) => makeRequest('/sensors/collect/', payload, 'POST')

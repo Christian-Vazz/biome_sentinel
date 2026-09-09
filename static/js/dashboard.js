@@ -44,13 +44,37 @@
         trendEl.innerHTML = `<span style="color: ${color}; font-weight: 700;">${arrow} ${sign}${delta.toFixed(1)}${unit}</span> <span style="font-size: 0.75rem;">vs anterior</span>`;
     }
 
+    let lastRenderedState = null;
+    let lastSavedState = null;
     let lastSavedTime = 0;
-    let lastSavedFlame = false;
-    let lastSavedGas = false;
-    let lastSavedOnline = null;
+
+    function hasStateChanged(current, prev) {
+        if (!prev || !current) return true;
+        if (current.esp_online !== prev.esp_online) return true;
+        if (!current.reading && !prev.reading) return false;
+        if (!current.reading || !prev.reading) return true;
+
+        const cr = current.reading;
+        const pr = prev.reading;
+
+        if (cr.flame_detected !== pr.flame_detected) return true;
+        if (cr.gas_detected !== pr.gas_detected) return true;
+        if (cr.alarm_active !== pr.alarm_active) return true;
+
+        if ((cr.temperature_c === null) !== (pr.temperature_c === null)) return true;
+        if (cr.temperature_c !== null && pr.temperature_c !== null && Math.abs(cr.temperature_c - pr.temperature_c) >= 0.1) return true;
+
+        if ((cr.humidity_percent === null) !== (pr.humidity_percent === null)) return true;
+        if (cr.humidity_percent !== null && pr.humidity_percent !== null && Math.abs(cr.humidity_percent - pr.humidity_percent) >= 0.1) return true;
+
+        if ((cr.gas_value === null) !== (pr.gas_value === null)) return true;
+        if (cr.gas_value !== null && pr.gas_value !== null && Math.abs(cr.gas_value - pr.gas_value) >= 1.0) return true;
+
+        return false;
+    }
 
     async function fetchESP32Directly() {
-        const url = `${window.ESP32_API_URL || 'http://192.168.0.17'}${window.ESP32_API_ENDPOINT || '/dados'}`;
+        const url = `${window.ESP32_API_URL || 'http://192.168.1.28'}${window.ESP32_API_ENDPOINT || '/dados'}`;
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 2000);
         
@@ -77,7 +101,6 @@
             };
         } catch (error) {
             clearTimeout(timeoutId);
-            console.warn("Direct ESP32 fetch failed:", error);
             return {
                 esp_online: false,
                 reading: null
@@ -87,8 +110,16 @@
 
     async function updateDashboardData() {
         try {
-            // 1. Fetch current reading directly from the ESP32
+            // 1. Fetch current live reading
             const data = await fetchESP32Directly();
+            
+            // Check if there is ANY change compared to what's currently rendered on screen
+            const changed = hasStateChanged(data, lastRenderedState);
+            if (!changed && lastRenderedState !== null) {
+                // No changes in sensors or connection state -> skip DOM re-render
+                return;
+            }
+
             const statusIndicator = document.getElementById('connectionStatus');
             const statusText = document.getElementById('connectionStatusText');
 
@@ -103,10 +134,11 @@
             const reading = data.reading;
 
             if (reading) {
-                // Determine alerts based on values or parameters
-                const limitTemp = 28.0;
-                const limitHum = 40.0;
-                const limitGas = reading.gas_limit || 400.0;
+                // Determine alerts based on dynamic environment parameters
+                const envSettings = window.ECOMONITOR_SETTINGS || {};
+                const limitTemp = envSettings.tempAlertLimit !== undefined ? envSettings.tempAlertLimit : 30.0;
+                const limitHum = envSettings.humidityMinLimit !== undefined ? envSettings.humidityMinLimit : 40.0;
+                const limitGas = reading.gas_limit || envSettings.gasLimit || 400.0;
 
                 const isTempAlert = reading.temperature_c > limitTemp;
                 const isHumAlert = reading.humidity_percent < limitHum;
@@ -156,7 +188,7 @@
                     }
                 }
 
-                // Store current as previous reading for delta calculations
+                // Store previous reading for delta calculations
                 prevReading = reading;
             } else {
                 // Clear displays if no readings exist
@@ -165,76 +197,47 @@
                 document.getElementById('gasValue').textContent = 'Sem dados';
                 document.getElementById('flameValue').textContent = 'Sem dados';
 
-                // Reset badges to warning/no data state
+                // Reset badges
                 const tempBadge = document.getElementById('tempBadge');
-                if (tempBadge) {
-                    tempBadge.className = 'badge warning';
-                    tempBadge.textContent = 'Sem dados';
-                }
+                if (tempBadge) { tempBadge.className = 'badge warning'; tempBadge.textContent = 'Sem dados'; }
                 const humidityBadge = document.getElementById('humidityBadge');
-                if (humidityBadge) {
-                    humidityBadge.className = 'badge warning';
-                    humidityBadge.textContent = 'Sem dados';
-                }
+                if (humidityBadge) { humidityBadge.className = 'badge warning'; humidityBadge.textContent = 'Sem dados'; }
                 const gasBadge = document.getElementById('gasBadge');
-                if (gasBadge) {
-                    gasBadge.className = 'badge warning';
-                    gasBadge.textContent = 'Sem dados';
-                }
+                if (gasBadge) { gasBadge.className = 'badge warning'; gasBadge.textContent = 'Sem dados'; }
                 const flameBadge = document.getElementById('flameBadge');
-                if (flameBadge) {
-                    flameBadge.className = 'badge warning';
-                    flameBadge.textContent = 'Sem dados';
-                }
+                if (flameBadge) { flameBadge.className = 'badge warning'; flameBadge.textContent = 'Sem dados'; }
 
-                // Reset trends to no data state
+                // Reset trends
                 document.getElementById('tempTrend').innerHTML = '<span>Sem dados</span>';
                 document.getElementById('humidityTrend').innerHTML = '<span>Sem dados</span>';
                 document.getElementById('gasTrend').innerHTML = '<span>Sem dados</span>';
                 const flameTrend = document.getElementById('flameTrend');
-                if (flameTrend) {
-                    flameTrend.innerHTML = '<span>Sem dados</span>';
-                }
+                if (flameTrend) flameTrend.innerHTML = '<span>Sem dados</span>';
             }
 
-            // 2. Synchronize reading to backend database
+            // Save updated rendered state
+            lastRenderedState = JSON.parse(JSON.stringify(data));
+
+            // 2. Synchronize reading to backend database and update 24h summaries
             const now = Date.now();
             const timeDiff = now - lastSavedTime;
-            let shouldSave = false;
+            const changedFromDb = hasStateChanged(data, lastSavedState);
 
-            if (data.esp_online) {
-                const isFlameAlert = reading.flame_detected;
-                const isGasAlert = reading.gas_value > (reading.gas_limit || 400.0) || reading.gas_detected;
-
-                // Sync to DB if first run, or 3s passed, or alert state changed
-                if (lastSavedOnline !== true || timeDiff >= 3000 || isFlameAlert !== lastSavedFlame || isGasAlert !== lastSavedGas) {
-                    shouldSave = true;
-                    lastSavedOnline = true;
-                    lastSavedFlame = isFlameAlert;
-                    lastSavedGas = isGasAlert;
-                }
-            } else {
-                // If offline, save an offline state if we were online before, or if it has been offline for 30s
-                if (lastSavedOnline !== false || (lastSavedOnline === false && timeDiff >= 30000)) {
-                    shouldSave = true;
-                    lastSavedOnline = false;
-                }
-            }
-
-            if (shouldSave) {
+            if (changedFromDb || timeDiff >= 60000) {
                 lastSavedTime = now;
-                const payload = data.esp_online ? reading.raw_payload : { esp_online: false };
-                window.EcoMonitorAPI.forceCollect(payload).catch(err => {
+                lastSavedState = JSON.parse(JSON.stringify(data));
+                const payload = data.esp_online && reading ? reading.raw_payload : { esp_online: false };
+                window.EcoMonitorAPI.forceCollect(payload).then(() => {
+                    // Update 24h summaries in real-time immediately after saving new data
+                    updateDashboardSummary();
+                    initializeOverviewChart();
+                }).catch(err => {
                     console.error("Erro ao sincronizar com banco de dados:", err);
                 });
             }
 
         } catch (error) {
             console.error("Dashboard current reading refresh failed:", error);
-            const statusIndicator = document.getElementById('connectionStatus');
-            const statusText = document.getElementById('connectionStatusText');
-            if (statusIndicator) statusIndicator.classList.add('offline');
-            if (statusText) statusText.textContent = "ESP Offline";
         }
     }
 
@@ -243,11 +246,20 @@
             const summary = await window.EcoMonitorAPI.getSummary(24);
             const hasData = summary && (summary.temperature.max !== null || summary.humidity.min !== null || summary.gas.max !== null);
             
-            document.getElementById('summaryMaxTemp').textContent = hasData && summary.temperature.max !== null ? summary.temperature.max.toFixed(1) + ' °C' : 'Sem dados';
-            document.getElementById('summaryMinHum').textContent = hasData && summary.humidity.min !== null ? summary.humidity.min.toFixed(1) + ' %' : 'Sem dados';
-            document.getElementById('summaryMaxGas').textContent = hasData && summary.gas.max !== null ? Math.round(summary.gas.max) + ' ppm' : 'Sem dados';
-            
+            const maxTempEl = document.getElementById('summaryMaxTemp');
+            const minHumEl = document.getElementById('summaryMinHum');
+            const maxGasEl = document.getElementById('summaryMaxGas');
             const flameSummaryEl = document.getElementById('summaryFlameCount');
+
+            if (maxTempEl) {
+                maxTempEl.textContent = hasData && summary.temperature.max !== null ? summary.temperature.max.toFixed(1) + ' °C' : 'Sem dados';
+            }
+            if (minHumEl) {
+                minHumEl.textContent = hasData && summary.humidity.min !== null ? summary.humidity.min.toFixed(1) + ' %' : 'Sem dados';
+            }
+            if (maxGasEl) {
+                maxGasEl.textContent = hasData && summary.gas.max !== null ? Math.round(summary.gas.max) + ' ppm' : 'Sem dados';
+            }
             if (flameSummaryEl) {
                 if (hasData) {
                     if (summary.flame.occurrences > 0) {
@@ -266,7 +278,7 @@
 
     async function initializeOverviewChart() {
         try {
-            const history = await window.EcoMonitorAPI.getReadings(24, '1h');
+            const history = await window.EcoMonitorAPI.getReadings(24, '15m');
             
             const labels = [];
             const tempData = [];
@@ -280,17 +292,13 @@
                 gasData.push(point.gas_value);
             });
 
-            // Destroy previous instance to re-initialize cleanly
-            if (overviewChartInstance) {
-                overviewChartInstance.destroy();
-            }
-
             overviewChartInstance = window.EcoMonitorCharts.createOverviewChart(
                 'overviewChart',
                 labels,
                 tempData,
                 humData,
-                gasData
+                gasData,
+                overviewChartInstance
             );
         } catch (error) {
             console.error("Overview chart creation failed:", error);
@@ -304,17 +312,17 @@
         await updateDashboardSummary();
         await initializeOverviewChart();
 
-        // Start polling via recursive setTimeout to update cards directly and dynamically
+        // Start real-time polling to update cards directly and dynamically
         async function poll() {
             await updateDashboardData();
             setTimeout(poll, 1500); // 1.5s live polling
         }
         poll();
         
-        // Re-render chart and summary every 30 seconds
+        // Background periodic sync for 24h summary and charts every 10 seconds
         setInterval(async () => {
             await updateDashboardSummary();
             await initializeOverviewChart();
-        }, 30000);
+        }, 10000);
     });
 })();

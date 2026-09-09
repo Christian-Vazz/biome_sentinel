@@ -88,7 +88,7 @@ class SensorServicesTest(TestCase):
     )
     def test_statistics_summary(self):
         # Create mock readings for the last 3 hours to verify statistical aggregates
-        now = timezone.now()
+        now = timezone.now().replace(minute=30, second=0, microsecond=0)
         
         # Hour 1: Normal
         r1 = SensorReading.objects.create(
@@ -111,8 +111,16 @@ class SensorServicesTest(TestCase):
             temperature_c=27.0, humidity_percent=35.0, gas_value=450.0, gas_limit=400.0,
             gas_detected=True, flame_detected=True, alarm_active=True, esp_online=True
         )
-        r3.created_at = now
+        r3.created_at = now - datetime.timedelta(minutes=10)
         r3.save()
+
+        # Hour 3 second reading with another flame event and a 0.0 glitch reading
+        r4 = SensorReading.objects.create(
+            temperature_c=27.0, humidity_percent=35.0, gas_value=420.0, gas_limit=400.0,
+            gas_detected=True, flame_detected=True, alarm_active=True, esp_online=True
+        )
+        r4.created_at = now
+        r4.save()
 
         # Call get_summary
         summary = summary_service.get_summary(hours=24)
@@ -120,7 +128,7 @@ class SensorServicesTest(TestCase):
         # Assert aggregates
         self.assertEqual(summary["temperature"]["min"], 25.0)
         self.assertEqual(summary["temperature"]["max"], 30.0)
-        self.assertEqual(summary["temperature"]["avg"], 27.3)
+        self.assertEqual(summary["temperature"]["avg"], 27.2)
         self.assertEqual(summary["temperature"]["alert_hours"], 1) # Hour 2 had 30.0 > 28
 
         self.assertEqual(summary["humidity"]["min"], 35.0)
@@ -129,8 +137,69 @@ class SensorServicesTest(TestCase):
         self.assertEqual(summary["gas"]["max"], 450.0)
         self.assertEqual(summary["gas"]["alert_hours"], 1) # Hour 3 had 450 > 400
         
-        self.assertEqual(summary["flame"]["occurrences"], 1) # Hour 3 had flame
+        self.assertEqual(summary["flame"]["occurrences"], 2) # 2 flame readings in period
+        self.assertEqual(summary["flame"]["alert_hours"], 1) # 1 hour with flame
         self.assertEqual(summary["flame"]["safe_hours"], 1) # Only Hour 1 had no alerts at all
+
+    def test_interval_readings_15m(self):
+        now = timezone.now().replace(minute=30, second=0, microsecond=0)
+        
+        # 1. Create reading at minute 05
+        r1 = SensorReading.objects.create(
+            temperature_c=26.0, humidity_percent=50.0, gas_value=100.0, gas_limit=400.0, esp_online=True
+        )
+        r1.created_at = now - datetime.timedelta(minutes=25) # minute 05 -> bucket :00
+        r1.save()
+
+        # 2. Create reading at minute 20
+        r2 = SensorReading.objects.create(
+            temperature_c=28.0, humidity_percent=45.0, gas_value=150.0, gas_limit=400.0, esp_online=True
+        )
+        r2.created_at = now - datetime.timedelta(minutes=10) # minute 20 -> bucket :15
+        r2.save()
+
+        # 3. Create reading at minute 30
+        r3 = SensorReading.objects.create(
+            temperature_c=30.0, humidity_percent=40.0, gas_value=200.0, gas_limit=400.0, esp_online=True
+        )
+        r3.created_at = now # minute 30 -> bucket :30
+        r3.save()
+
+        points = summary_service.get_interval_readings(hours=1, interval='15m')
+        self.assertEqual(len(points), 3)
+        self.assertEqual(points[0]["temperature_c"], 26.0)
+        self.assertEqual(points[1]["temperature_c"], 28.0)
+        self.assertEqual(points[2]["temperature_c"], 30.0)
+
+    def test_interval_readings_peak_capture(self):
+        now = timezone.now().replace(minute=15, second=0, microsecond=0)
+        
+        # In the same 15m interval bucket (:00-:15):
+        # 1. Base reading: 100 ppm gas, 25.0 °C
+        r1 = SensorReading.objects.create(
+            temperature_c=25.0, humidity_percent=55.0, gas_value=100.0, gas_limit=400.0, esp_online=True
+        )
+        r1.created_at = now - datetime.timedelta(minutes=10) # minute :05
+        r1.save()
+
+        # 2. Peak reading spike: 750 ppm gas, 32.0 °C, min humidity 30%
+        r2 = SensorReading.objects.create(
+            temperature_c=32.0, humidity_percent=30.0, gas_value=750.0, gas_limit=400.0, esp_online=True
+        )
+        r2.created_at = now - datetime.timedelta(minutes=5) # minute :10
+        r2.save()
+
+        points = summary_service.get_interval_readings(hours=1, interval='15m')
+        self.assertEqual(len(points), 1)
+        point = points[0]
+        
+        # Verify peak values are captured
+        self.assertEqual(point["gas_value"], 750.0)
+        self.assertEqual(point["gas_max"], 750.0)
+        self.assertEqual(point["temperature_c"], 32.0)
+        self.assertEqual(point["temp_max"], 32.0)
+        self.assertEqual(point["hum_min"], 30.0)
+
 
     def test_sync_fallback_to_mysql(self):
         # 1. Create a reading in the fallback database

@@ -1,4 +1,5 @@
 import logging
+
 from django.utils import timezone
 from django.conf import settings
 from django.db import connections
@@ -32,8 +33,8 @@ def get_active_db_alias() -> str:
         sync_fallback_to_mysql()
         
         return 'default'
-    except OperationalError:
-        logger.warning("Falha de conexão com o MySQL. Roteando banco de dados para o SQLite ('fallback').")
+    except Exception as e:
+        logger.warning(f"Falha de conexão com o MySQL ({str(e)}). Roteando banco de dados para o SQLite ('fallback').")
         return 'fallback'
 
 def sync_fallback_to_mysql():
@@ -43,6 +44,12 @@ def sync_fallback_to_mysql():
     """
     global _is_syncing
     if _is_syncing:
+        return
+
+    # Check if default and fallback point to the same database (e.g. when USE_SQLITE is True)
+    default_conf = connections['default'].settings_dict
+    fallback_conf = connections['fallback'].settings_dict
+    if default_conf.get('ENGINE') == fallback_conf.get('ENGINE') and str(default_conf.get('NAME')) == str(fallback_conf.get('NAME')):
         return
 
     try:
@@ -128,6 +135,47 @@ def normalize_payload(payload: dict) -> dict:
         "raw_payload": payload
     }
 
+def has_reading_changed(normalized: dict, last_record: SensorReading) -> bool:
+    """
+    Verifica se houve mudança real nos dados do sensor ou status de alarme.
+    """
+    if not last_record:
+        return True
+    
+    # Check alert transitions
+    if normalized.get("flame_detected") != last_record.flame_detected:
+        return True
+    if normalized.get("gas_detected") != last_record.gas_detected:
+        return True
+    if normalized.get("alarm_active") != last_record.alarm_active:
+        return True
+    if normalized.get("esp_online", True) != last_record.esp_online:
+        return True
+
+    # Check numeric variations (temperature, humidity, gas)
+    new_t = normalized.get("temperature_c")
+    last_t = float(last_record.temperature_c) if last_record.temperature_c is not None else None
+    if (new_t is None) != (last_t is None):
+        return True
+    if new_t is not None and last_t is not None and abs(new_t - last_t) >= 0.1:
+        return True
+
+    new_h = normalized.get("humidity_percent")
+    last_h = float(last_record.humidity_percent) if last_record.humidity_percent is not None else None
+    if (new_h is None) != (last_h is None):
+        return True
+    if new_h is not None and last_h is not None and abs(new_h - last_h) >= 0.1:
+        return True
+
+    new_g = normalized.get("gas_value")
+    last_g = float(last_record.gas_value) if last_record.gas_value is not None else None
+    if (new_g is None) != (last_g is None):
+        return True
+    if new_g is not None and last_g is not None and abs(new_g - last_g) >= 1.0:
+        return True
+
+    return False
+
 def create_reading_from_payload(normalized_data: dict, esp_online: bool = True) -> SensorReading:
     """
     Instancia e salva uma leitura no banco de dados ativo (MySQL ou SQLite fallback).
@@ -151,7 +199,7 @@ def create_reading_from_payload(normalized_data: dict, esp_online: bool = True) 
 def get_current_reading() -> dict:
     """
     Consulta o ESP32, normaliza o resultado, gerencia a persistência no banco ativo
-    e lida com o estado offline retornando o último dado conhecido do banco de dados ativo.
+    apenas quando há alteração nos dados e lida com o estado offline.
     """
     db_alias = get_active_db_alias()
     
@@ -160,20 +208,14 @@ def get_current_reading() -> dict:
         payload = esp32_client.fetch_esp32_data()
         normalized = normalize_payload(payload)
         
-        # Rate limit database writes to avoid duplicate spamming
-        should_write = True
-        is_critical = normalized.get("flame_detected") or normalized.get("gas_detected")
+        last_record = SensorReading.objects.using(db_alias).filter(esp_online=True).order_by("-created_at").first()
+        changed = has_reading_changed(normalized, last_record)
+        time_diff = (timezone.now() - last_record.created_at).total_seconds() if last_record and last_record.created_at else 9999
         
-        if not is_critical:
-            last_record = SensorReading.objects.using(db_alias).filter(esp_online=True).order_by("-created_at").first()
-            if last_record:
-                time_diff = (timezone.now() - last_record.created_at).total_seconds()
-                if time_diff < 3.0:
-                    should_write = False
-                    
-        if should_write:
+        # Save to DB only if data changed OR every 60s as a keepalive heartbeat
+        if changed or time_diff >= 60.0:
             reading = create_reading_from_payload(normalized, esp_online=True)
-            logger.info(f"Gravou leitura {reading.id} no banco '{db_alias}'")
+            logger.info(f"Gravou nova leitura {reading.id} por alteração de dados no banco '{db_alias}'")
             
         return {
             "esp_online": True,

@@ -11,7 +11,7 @@
 
     // Shared connection status check
     async function updateConnectionStatus() {
-        const url = `${window.ESP32_API_URL || 'http://192.168.0.17'}${window.ESP32_API_ENDPOINT || '/dados'}`;
+        const url = `${window.ESP32_API_URL || 'http://192.168.1.28'}${window.ESP32_API_ENDPOINT || '/dados'}`;
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 2000);
         
@@ -41,11 +41,20 @@
         }
     }
 
+    let lastDataSnapshot = null;
+
     async function loadAnalysisPage() {
         try {
-            // 1. Fetch raw points and statistical summaries
-            const history = await window.EcoMonitorAPI.getReadings(24, '1h');
+            // 1. Fetch 15-minute resolution points and statistical summaries
+            const history = await window.EcoMonitorAPI.getReadings(24, '15m');
             const summary = await window.EcoMonitorAPI.getSummary(24);
+
+            // Snapshot check to avoid unneeded DOM manipulation if nothing changed
+            const snapshotKey = JSON.stringify({ history, summary });
+            if (snapshotKey === lastDataSnapshot) {
+                return;
+            }
+            lastDataSnapshot = snapshotKey;
 
             // Populate the statistical footer blocks
             const hasData = summary && (summary.temperature.max !== null || summary.humidity.min !== null || summary.gas.max !== null);
@@ -84,17 +93,15 @@
                 tempData.push(point.temperature_c);
                 humData.push(point.humidity_percent);
                 gasData.push(point.gas_value);
-                flameData.push(point.flame_detected ? 1 : 0);
+                flameData.push(point.flame_count !== undefined ? point.flame_count : (point.flame_detected ? 1 : 0));
             });
 
-            // 3. Destroy previous chart instances to prevent duplicate overlay anomalies
-            Object.keys(charts).forEach(key => {
-                if (charts[key]) {
-                    charts[key].destroy();
-                }
-            });
+            const envSettings = window.ECOMONITOR_SETTINGS || {};
+            const limitTemp = envSettings.tempAlertLimit !== undefined ? envSettings.tempAlertLimit : 30.0;
+            const limitHum = envSettings.humidityMinLimit !== undefined ? envSettings.humidityMinLimit : 40.0;
+            const limitGas = envSettings.gasLimit !== undefined ? envSettings.gasLimit : 400.0;
 
-            // 4. Create charts using the helper utility
+            // 3. Update or create charts in-place without destroying instances
             // Temperature
             charts.temperature = window.EcoMonitorCharts.createSingleLineChart(
                 'tempChart',
@@ -102,8 +109,10 @@
                 tempData,
                 'Temperatura (°C)',
                 'orange',
-                28.0, // Alert threshold line (> 28°C)
-                'Limite de Alerta (28°C)'
+                limitTemp,
+                `Limite de Alerta (${limitTemp}°C)`,
+                '°C',
+                charts.temperature
             );
 
             // Humidity
@@ -113,8 +122,10 @@
                 humData,
                 'Humidade Relativa (%)',
                 'blue',
-                40.0, // Alert threshold line (< 40%)
-                'Mínimo Recomendado (40%)'
+                limitHum,
+                `Mínimo Recomendado (${limitHum}%)`,
+                '%',
+                charts.humidity
             );
 
             // Gas
@@ -124,15 +135,18 @@
                 gasData,
                 'Nível de Gás (ppm)',
                 'purple',
-                400.0, // Alert threshold line (> 400ppm)
-                'Limite de Alerta (400ppm)'
+                limitGas,
+                `Limite de Alerta (${limitGas}ppm)`,
+                ' ppm',
+                charts.gas
             );
 
             // Flame
             charts.flame = window.EcoMonitorCharts.createFlameBarChart(
                 'flameChart',
                 labels,
-                flameData
+                flameData,
+                charts.flame
             );
 
         } catch (error) {
@@ -145,12 +159,17 @@
         await updateConnectionStatus();
         await loadAnalysisPage();
 
-        // Periodically refresh connection status dot via recursive setTimeout
+        // Periodically refresh connection status dot
         async function pollConnection() {
             await updateConnectionStatus();
             setTimeout(pollConnection, 2000);
         }
         pollConnection();
+
+        // Auto-refresh analytics cards and charts in real-time every 5 seconds
+        setInterval(async () => {
+            await loadAnalysisPage();
+        }, 5000);
 
         // Bind Detail buttons triggers to opening detail modals
         const detailButtons = document.querySelectorAll('.btn-detail');

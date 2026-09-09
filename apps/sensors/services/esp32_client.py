@@ -14,7 +14,7 @@ def fetch_esp32_data() -> dict:
     """
 
     # Build endpoint URL from settings
-    base_url = getattr(settings, 'ESP32_API_BASE_URL', 'http://192.168.0.105').strip().rstrip('/')
+    base_url = getattr(settings, 'ESP32_API_BASE_URL', 'http://192.168.1.28').strip().rstrip('/')
     if not (base_url.startswith('http://') or base_url.startswith('https://')):
         base_url = f"http://{base_url}"
     endpoint = getattr(settings, 'ESP32_DATA_ENDPOINT', '/dados').strip().lstrip('/')

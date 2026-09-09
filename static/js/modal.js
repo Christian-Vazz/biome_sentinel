@@ -6,42 +6,52 @@ window.EcoMonitorModal = (function() {
     const overlayId = 'detailModal';
     const closeBtnId = 'modalCloseBtn';
 
-    const sensorConfig = {
-        temperature: {
-            title: 'Detalhes — Temperatura',
-            subtitle: 'Leituras e alertas nas últimas 24 horas',
-            colorKey: 'orange',
-            label: 'Temperatura (°C)',
-            threshold: 28.0,
-            thresholdLabel: 'Limite de Alerta (28°C)',
-            unit: '°C'
-        },
-        humidity: {
-            title: 'Detalhes — Humidade Relativa',
-            subtitle: 'Porcentagem de humidade no ar nas últimas 24 horas',
-            colorKey: 'blue',
-            label: 'Humidade (%)',
-            threshold: 40.0,
-            thresholdLabel: 'Mínimo Recomendado (40%)',
-            unit: '%'
-        },
-        gas: {
-            title: 'Detalhes — Gás / Fumaça',
-            subtitle: 'Concentração de fumaça detectada nas últimas 24 horas',
-            colorKey: 'purple',
-            label: 'Nível de Gás (ppm)',
-            threshold: 400.0,
-            thresholdLabel: 'Limite de Alerta (400ppm)',
-            unit: ' ppm'
-        },
-        flame: {
-            title: 'Detalhes — Detecção de Chama',
-            subtitle: 'Ocorrências críticas de fogo nas últimas 24 horas',
-            colorKey: 'red',
-            label: 'Presença de Chama (0/1)',
-            unit: ''
-        }
-    };
+    function getSensorConfig(sensorType) {
+        const envSettings = window.ECOMONITOR_SETTINGS || {};
+        const limitTemp = envSettings.tempAlertLimit !== undefined ? envSettings.tempAlertLimit : 30.0;
+        const limitHum = envSettings.humidityMinLimit !== undefined ? envSettings.humidityMinLimit : 40.0;
+        const limitGas = envSettings.gasLimit !== undefined ? envSettings.gasLimit : 400.0;
+
+        const configs = {
+            temperature: {
+                title: 'Detalhes — Temperatura',
+                subtitle: `Leituras nas últimas 24h (Alerta acima de ${limitTemp}°C)`,
+                colorKey: 'orange',
+                label: 'Temperatura (°C)',
+                threshold: limitTemp,
+                thresholdLabel: `Limite de Alerta (${limitTemp}°C)`,
+                unit: '°C'
+            },
+            humidity: {
+                title: 'Detalhes — Humidade Relativa',
+                subtitle: `Porcentagem de humidade no ar (Mínimo recomendado ${limitHum}%)`,
+                colorKey: 'blue',
+                label: 'Humidade (%)',
+                threshold: limitHum,
+                thresholdLabel: `Mínimo Recomendado (${limitHum}%)`,
+                unit: '%'
+            },
+            gas: {
+                title: 'Detalhes — Gás / Fumaça',
+                subtitle: `Concentração de gases (Limite seguro ${limitGas} ppm)`,
+                colorKey: 'purple',
+                label: 'Nível de Gás (ppm)',
+                threshold: limitGas,
+                thresholdLabel: `Limite de Alerta (${limitGas}ppm)`,
+                unit: ' ppm'
+            },
+            flame: {
+                title: 'Detalhes — Detecção de Fogo e Chamas',
+                subtitle: 'Ocorrências e períodos com presença de chamas detectadas',
+                colorKey: 'red',
+                label: 'Presença de Chama (0/1)',
+                unit: ''
+            }
+        };
+
+        return configs[sensorType];
+    }
+
 
     function close() {
         const overlay = document.getElementById(overlayId);
@@ -58,7 +68,7 @@ window.EcoMonitorModal = (function() {
     }
 
     async function open(sensorType) {
-        const config = sensorConfig[sensorType];
+        const config = getSensorConfig(sensorType);
         if (!config) return;
 
         // Set basic modal titles
@@ -122,7 +132,7 @@ window.EcoMonitorModal = (function() {
                         <span class="stat-value">${hasData && summary.humidity.max !== null ? summary.humidity.max.toFixed(1) + '%' : 'Sem dados'}</span>
                     </div>
                     <div class="stat-box">
-                        <span class="stat-label">Abaixo 40%</span>
+                        <span class="stat-label">Abaixo ${config.threshold}%</span>
                         <span class="stat-value" style="color: var(--orange);">${hasData ? summary.humidity.below_min_hours + 'h' : 'Sem dados'}</span>
                     </div>
                 `;
@@ -148,7 +158,7 @@ window.EcoMonitorModal = (function() {
             } else if (sensorType === 'flame') {
                 statsGrid.innerHTML = `
                     <div class="stat-box" style="grid-column: span 2;">
-                        <span class="stat-label">Total de Ocorrências</span>
+                        <span class="stat-label">Total de Detecções</span>
                         <span class="stat-value" style="${hasData && summary.flame.occurrences > 0 ? 'color: var(--red);' : ''}">${hasData ? summary.flame.occurrences : 'Sem dados'}</span>
                     </div>
                     <div class="stat-box" style="grid-column: span 2;">
@@ -171,7 +181,7 @@ window.EcoMonitorModal = (function() {
                 } else if (sensorType === 'gas') {
                     dataPoints.push(point.gas_value);
                 } else if (sensorType === 'flame') {
-                    dataPoints.push(point.flame_detected ? 1 : 0);
+                    dataPoints.push(point.flame_count !== undefined ? point.flame_count : (point.flame_detected ? 1 : 0));
                 }
             });
 
@@ -189,7 +199,8 @@ window.EcoMonitorModal = (function() {
                     config.label,
                     config.colorKey,
                     config.threshold,
-                    config.thresholdLabel
+                    config.thresholdLabel,
+                    config.unit
                 );
             }
 
@@ -226,9 +237,10 @@ window.EcoMonitorModal = (function() {
                         badgeClass = isAlert ? 'danger' : 'success';
                     }
                 } else if (sensorType === 'flame') {
-                    valueText = point.flame_detected ? 'SIM' : 'NÃO';
-                    isAlert = point.flame_detected;
-                    statusText = isAlert ? 'Detectada' : 'Seguro';
+                    const count = point.flame_count !== undefined ? point.flame_count : (point.flame_detected ? 1 : 0);
+                    valueText = count > 0 ? `${count} detecções` : '0 detecções';
+                    isAlert = point.flame_detected || count > 0;
+                    statusText = isAlert ? `${count} Detectada(s)` : 'Seguro';
                     badgeClass = isAlert ? 'danger' : 'success';
                 }
 

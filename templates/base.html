@@ -40,10 +40,11 @@
     <!-- Chart.js CDN -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     
-    <!-- ESP32 Connection Configs -->
+    <!-- ESP32 & System Threshold Configs from .env / Django Settings -->
     <script>
         window.ESP32_API_URL = "{{ ESP32_API_URL }}";
-        window.ESP32_API_ENDPOINT = "{{ ESP32_API_ENDPOINT }}";
+        window.ESP32_API_ENDPOINT = "{{ ESP32_DATA_ENDPOINT }}";
+        window.ECOMONITOR_SETTINGS = {{ ECOMONITOR_CONFIG_JSON|safe }};
     </script>
     
     <!-- Base Config & API client -->
