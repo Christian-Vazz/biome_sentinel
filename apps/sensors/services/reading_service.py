@@ -16,15 +16,36 @@ _is_syncing = False
 
 import sys
 
+def get_db_storage_mode() -> str:
+    """
+    Retorna o modo de armazenamento configurado: 'both', 'mysql' ou 'sqlite'.
+    """
+    mode = getattr(settings, 'DB_STORAGE_MODE', None)
+    if mode:
+        return mode.lower()
+    return 'sqlite' if getattr(settings, 'USE_SQLITE', False) else 'mysql'
+
+def get_sqlite_alias() -> str:
+    """
+    Retorna o alias do banco SQLite configurado ('fallback' ou 'sqlite').
+    """
+    if 'fallback' in connections:
+        return 'fallback'
+    return 'sqlite'
+
 def get_active_db_alias() -> str:
     """
-    Verifica se a conexão com o banco MySQL ('default') está ativa.
-    Se estiver, executa a sincronização do SQLite para o MySQL e retorna 'default'.
-    Caso contrário, faz failover e retorna 'fallback' (SQLite).
+    Verifica qual banco de dados deve ser consultado nas operações de leitura.
+    - 'sqlite': sempre consulta 'default' (SQLite).
+    - 'mysql' ou 'both': tenta MySQL ('default'); se indisponível, faz failover para SQLite.
     """
     if 'test' in sys.argv:
         return 'default'
         
+    mode = get_db_storage_mode()
+    if mode == 'sqlite':
+        return 'default'
+
     try:
         # Test connection cursor
         connections['default'].cursor()
@@ -34,57 +55,125 @@ def get_active_db_alias() -> str:
         
         return 'default'
     except Exception as e:
-        logger.warning(f"Falha de conexão com o MySQL ({str(e)}). Roteando banco de dados para o SQLite ('fallback').")
-        return 'fallback'
+        sqlite_alias = get_sqlite_alias()
+        logger.warning(f"Falha de conexão com o MySQL ({str(e)}). Roteando leituras para o SQLite ('{sqlite_alias}').")
+        return sqlite_alias
+
+def get_target_databases_for_write() -> list:
+    """
+    Retorna a lista de aliases de bancos onde a gravação deve ser feita.
+    - 'both': grava em 'default' (MySQL) e em SQLite simultaneamente. Se MySQL estiver fora, grava no SQLite.
+    - 'mysql': grava em 'default' (MySQL) com failover para SQLite se MySQL estiver fora.
+    - 'sqlite': grava exclusivamente em 'default' (SQLite).
+    """
+    mode = get_db_storage_mode()
+    sqlite_alias = get_sqlite_alias()
+
+    if 'test' in sys.argv:
+        if mode == 'both':
+            return ['default', sqlite_alias]
+        return ['default']
+
+    if mode == 'sqlite':
+        return ['default']
+
+    if mode == 'mysql':
+        return [get_active_db_alias()]
+
+    # mode == 'both'
+    targets = []
+    try:
+        connections['default'].cursor()
+        targets.append('default')
+        sync_fallback_to_mysql()
+    except Exception as e:
+        logger.warning(f"MySQL indisponível durante gravação no modo dual: {str(e)}")
+
+    if sqlite_alias not in targets:
+        targets.append(sqlite_alias)
+
+    return targets
 
 def sync_fallback_to_mysql():
     """
-    Transfere os registros temporários guardados no banco SQLite ('fallback')
-    para o banco principal MySQL ('default') e depois limpa o cache no SQLite.
+    Transfere registros do SQLite para o MySQL quando a conexão com o MySQL é restabelecida.
+    - No modo 'mysql': SQLite atua como cache temporário de failover, portanto os registros
+      são excluídos do SQLite após envio ao MySQL.
+    - No modo 'both': SQLite é permanente. Sincroniza apenas leituras que faltam no MySQL
+      (caso MySQL tenha ficado temporariamente offline), mantendo o histórico no SQLite.
+    - No modo 'sqlite': Nenhuma ação necessária.
     """
     global _is_syncing
     if _is_syncing:
         return
 
-    # Check if default and fallback point to the same database (e.g. when USE_SQLITE is True)
-    default_conf = connections['default'].settings_dict
-    fallback_conf = connections['fallback'].settings_dict
-    if default_conf.get('ENGINE') == fallback_conf.get('ENGINE') and str(default_conf.get('NAME')) == str(fallback_conf.get('NAME')):
+    mode = get_db_storage_mode()
+    if mode == 'sqlite':
         return
 
+    sqlite_alias = get_sqlite_alias()
+    if 'test' not in sys.argv:
+        default_conf = connections['default'].settings_dict
+        sqlite_conf = connections[sqlite_alias].settings_dict
+        if default_conf.get('ENGINE') == sqlite_conf.get('ENGINE') and str(default_conf.get('NAME')) == str(sqlite_conf.get('NAME')):
+            return
+
     try:
-        # Count fallback database records
-        fallback_readings = SensorReading.objects.using('fallback').all()
-        count = fallback_readings.count()
+        sqlite_readings = SensorReading.objects.using(sqlite_alias).all()
+        count = sqlite_readings.count()
         if count == 0:
             return
 
-        logger.info(f"Conexão restaurada com o MySQL. Sincronizando {count} leituras do SQLite para o MySQL...")
         _is_syncing = True
 
-        readings_to_sync = []
-        for r in fallback_readings:
-            synced_reading = SensorReading(
-                created_at=r.created_at, # Preserve original time
-                temperature_c=r.temperature_c,
-                humidity_percent=r.humidity_percent,
-                gas_value=r.gas_value,
-                gas_limit=r.gas_limit,
-                gas_detected=r.gas_detected,
-                flame_detected=r.flame_detected,
-                alarm_active=r.alarm_active,
-                esp_ip=r.esp_ip,
-                esp_online=r.esp_online,
-                raw_payload=r.raw_payload
-            )
-            readings_to_sync.append(synced_reading)
+        if mode == 'both':
+            # No modo 'both', preserva o SQLite e sincroniza apenas o que falta no MySQL
+            existing_timestamps = set(SensorReading.objects.using('default').values_list('created_at', flat=True))
+            missing_readings = [r for r in sqlite_readings if r.created_at not in existing_timestamps]
 
-        # Bulk save to MySQL
-        SensorReading.objects.using('default').bulk_create(readings_to_sync)
-
-        # Purge SQLite cache once sync completes successfully
-        fallback_readings.delete()
-        logger.info("Sincronização concluída com sucesso. Histórico SQLite limpo.")
+            missing_count = len(missing_readings)
+            if missing_count > 0:
+                logger.info(f"Modo dual: sincronizando {missing_count} leituras ausentes do SQLite para o MySQL...")
+                readings_to_sync = [
+                    SensorReading(
+                        created_at=r.created_at,
+                        temperature_c=r.temperature_c,
+                        humidity_percent=r.humidity_percent,
+                        gas_value=r.gas_value,
+                        gas_limit=r.gas_limit,
+                        gas_detected=r.gas_detected,
+                        flame_detected=r.flame_detected,
+                        alarm_active=r.alarm_active,
+                        esp_ip=r.esp_ip,
+                        esp_online=r.esp_online,
+                        raw_payload=r.raw_payload
+                    )
+                    for r in missing_readings
+                ]
+                SensorReading.objects.using('default').bulk_create(readings_to_sync)
+                logger.info("Sincronização para o MySQL concluída com sucesso (histórico SQLite preservado).")
+        else:
+            # Modo 'mysql': failover temporário -> sincroniza e limpa o SQLite
+            logger.info(f"Conexão restaurada com o MySQL. Sincronizando {count} leituras do SQLite para o MySQL...")
+            readings_to_sync = [
+                SensorReading(
+                    created_at=r.created_at,
+                    temperature_c=r.temperature_c,
+                    humidity_percent=r.humidity_percent,
+                    gas_value=r.gas_value,
+                    gas_limit=r.gas_limit,
+                    gas_detected=r.gas_detected,
+                    flame_detected=r.flame_detected,
+                    alarm_active=r.alarm_active,
+                    esp_ip=r.esp_ip,
+                    esp_online=r.esp_online,
+                    raw_payload=r.raw_payload
+                )
+                for r in sqlite_readings
+            ]
+            SensorReading.objects.using('default').bulk_create(readings_to_sync)
+            sqlite_readings.delete()
+            logger.info("Sincronização concluída com sucesso. Histórico temporário SQLite limpo.")
 
     except Exception as e:
         logger.error(f"Erro ao sincronizar dados do SQLite para o MySQL: {str(e)}")
@@ -178,27 +267,45 @@ def has_reading_changed(normalized: dict, last_record: SensorReading) -> bool:
 
 def create_reading_from_payload(normalized_data: dict, esp_online: bool = True) -> SensorReading:
     """
-    Instancia e salva uma leitura no banco de dados ativo (MySQL ou SQLite fallback).
+    Instancia e salva uma leitura no(s) banco(s) de dados configurado(s):
+    - Se 'both': salva no MySQL e no SQLite simultaneamente com o mesmo timestamp.
+    - Se 'mysql': salva no MySQL (ou failover SQLite se indisponível).
+    - Se 'sqlite': salva exclusivamente no SQLite.
     """
-    db_alias = get_active_db_alias()
-    reading = SensorReading(
-        temperature_c=normalized_data.get("temperature_c"),
-        humidity_percent=normalized_data.get("humidity_percent"),
-        gas_value=normalized_data.get("gas_value"),
-        gas_limit=normalized_data.get("gas_limit"),
-        gas_detected=normalized_data.get("gas_detected", False),
-        flame_detected=normalized_data.get("flame_detected", False),
-        alarm_active=normalized_data.get("alarm_active", False),
-        esp_ip=normalized_data.get("esp_ip"),
-        esp_online=esp_online,
-        raw_payload=normalized_data.get("raw_payload", {})
-    )
-    reading.save(using=db_alias)
-    return reading
+    targets = get_target_databases_for_write()
+    reading_time = normalized_data.get("created_at") or timezone.now()
+    saved_instances = []
+
+    for db_alias in targets:
+        try:
+            reading = SensorReading(
+                created_at=reading_time,
+                temperature_c=normalized_data.get("temperature_c"),
+                humidity_percent=normalized_data.get("humidity_percent"),
+                gas_value=normalized_data.get("gas_value"),
+                gas_limit=normalized_data.get("gas_limit"),
+                gas_detected=normalized_data.get("gas_detected", False),
+                flame_detected=normalized_data.get("flame_detected", False),
+                alarm_active=normalized_data.get("alarm_active", False),
+                esp_ip=normalized_data.get("esp_ip"),
+                esp_online=esp_online,
+                raw_payload=normalized_data.get("raw_payload", {})
+            )
+            reading.save(using=db_alias)
+            saved_instances.append(reading)
+            logger.debug(f"Leitura gravada com sucesso no banco '{db_alias}' (ID: {reading.id})")
+        except Exception as e:
+            logger.error(f"Erro ao gravar leitura no banco '{db_alias}': {str(e)}")
+
+    if not saved_instances:
+        raise OperationalError(f"Falha ao persistir leitura em todos os bancos alvo: {targets}")
+
+    # Retorna a leitura salva (priorizando default/MySQL)
+    return saved_instances[0]
 
 def get_current_reading() -> dict:
     """
-    Consulta o ESP32, normaliza o resultado, gerencia a persistência no banco ativo
+    Consulta o ESP32, normaliza o resultado, gerencia a persistência no(s) banco(s) ativo(s)
     apenas quando há alteração nos dados e lida com o estado offline.
     """
     db_alias = get_active_db_alias()
@@ -215,7 +322,7 @@ def get_current_reading() -> dict:
         # Save to DB only if data changed OR every 60s as a keepalive heartbeat
         if changed or time_diff >= 60.0:
             reading = create_reading_from_payload(normalized, esp_online=True)
-            logger.info(f"Gravou nova leitura {reading.id} por alteração de dados no banco '{db_alias}'")
+            logger.info(f"Gravou nova leitura {reading.id} por alteração de dados no(s) banco(s) (modo: {get_db_storage_mode()})")
             
         return {
             "esp_online": True,

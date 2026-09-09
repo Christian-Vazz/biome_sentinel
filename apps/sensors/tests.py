@@ -11,7 +11,7 @@ from apps.sensors.services import reading_service, summary_service
 from apps.sensors.services.esp32_client import ESP32ConnectionError
 
 class SensorReadingModelTest(TestCase):
-    databases = {'default', 'fallback'}
+    databases = {'default', 'fallback', 'sqlite'}
 
     def test_model_creation(self):
         reading = SensorReading.objects.create(
@@ -31,7 +31,7 @@ class SensorReadingModelTest(TestCase):
         self.assertIn("Leitura", str(reading))
 
 class SensorServicesTest(TestCase):
-    databases = {'default', 'fallback'}
+    databases = {'default', 'fallback', 'sqlite'}
 
     def test_normalize_payload_alerts(self):
         # 1. Test normal case
@@ -201,6 +201,7 @@ class SensorServicesTest(TestCase):
         self.assertEqual(point["hum_min"], 30.0)
 
 
+    @override_settings(DB_STORAGE_MODE='mysql')
     def test_sync_fallback_to_mysql(self):
         # 1. Create a reading in the fallback database
         fallback_reading = SensorReading.objects.using('fallback').create(
@@ -223,7 +224,7 @@ class SensorServicesTest(TestCase):
         # 2. Call the synchronization logic directly
         reading_service.sync_fallback_to_mysql()
         
-        # Verify it has been copied to default and deleted from fallback
+        # Verify it has been copied to default and deleted from fallback (in mysql mode)
         self.assertEqual(SensorReading.objects.using('fallback').count(), 0)
         self.assertEqual(SensorReading.objects.using('default').count(), 1)
         
@@ -231,8 +232,95 @@ class SensorServicesTest(TestCase):
         self.assertEqual(synced_reading.temperature_c, 22.0)
         self.assertEqual(synced_reading.raw_payload, {"sync_test": "hello"})
 
+    @override_settings(DB_STORAGE_MODE='both')
+    def test_create_reading_dual_storage(self):
+        # In 'both' mode, create_reading_from_payload should save to both default and sqlite/fallback
+        payload = {
+            "temperature_c": 28.5,
+            "humidity_percent": 65.0,
+            "gas_value": 150.0,
+            "gas_limit": 400.0,
+            "gas_detected": False,
+            "flame_detected": False,
+            "alarm_active": False,
+            "esp_ip": "192.168.1.50",
+            "raw_payload": {"test": "dual_write"}
+        }
+        sqlite_alias = reading_service.get_sqlite_alias()
+        
+        # Count before
+        count_default_before = SensorReading.objects.using('default').count()
+        count_sqlite_before = SensorReading.objects.using(sqlite_alias).count()
+        
+        reading = reading_service.create_reading_from_payload(payload, esp_online=True)
+        
+        # Both databases should have 1 additional record
+        self.assertEqual(SensorReading.objects.using('default').count(), count_default_before + 1)
+        self.assertEqual(SensorReading.objects.using(sqlite_alias).count(), count_sqlite_before + 1)
+        
+        # Verify data consistency
+        reading_default = SensorReading.objects.using('default').latest('created_at')
+        reading_sqlite = SensorReading.objects.using(sqlite_alias).latest('created_at')
+        
+        self.assertEqual(reading_default.temperature_c, 28.5)
+        self.assertEqual(reading_sqlite.temperature_c, 28.5)
+        self.assertEqual(reading_default.created_at, reading_sqlite.created_at)
+
+    @override_settings(DB_STORAGE_MODE='sqlite')
+    def test_create_reading_sqlite_mode(self):
+        payload = {
+            "temperature_c": 21.0,
+            "humidity_percent": 50.0,
+            "gas_value": 80.0,
+            "gas_limit": 400.0,
+            "gas_detected": False,
+            "flame_detected": False,
+            "alarm_active": False,
+            "esp_ip": "192.168.1.51",
+            "raw_payload": {"test": "sqlite_only"}
+        }
+        sqlite_alias = reading_service.get_sqlite_alias()
+        count_sqlite_before = SensorReading.objects.using(sqlite_alias).count()
+        
+        reading = reading_service.create_reading_from_payload(payload, esp_online=True)
+        self.assertEqual(reading.temperature_c, 21.0)
+        self.assertEqual(SensorReading.objects.using('default').count(), 1)
+
+    @override_settings(DB_STORAGE_MODE='both')
+    def test_sync_dual_storage_preserves_sqlite(self):
+        sqlite_alias = reading_service.get_sqlite_alias()
+        now = timezone.now()
+        
+        # Pre-seed SQLite with an offline record that missed MySQL
+        SensorReading.objects.using(sqlite_alias).create(
+            created_at=now,
+            temperature_c=19.5,
+            humidity_percent=40.0,
+            gas_value=90.0,
+            gas_limit=400.0,
+            gas_detected=False,
+            flame_detected=False,
+            alarm_active=False,
+            esp_ip="192.168.1.52",
+            esp_online=True,
+            raw_payload={"sync": "preserve_sqlite"}
+        )
+        
+        self.assertEqual(SensorReading.objects.using(sqlite_alias).count(), 1)
+        self.assertEqual(SensorReading.objects.using('default').count(), 0)
+        
+        # Trigger synchronization
+        reading_service.sync_fallback_to_mysql()
+        
+        # In 'both' mode, it must be synced to default AND preserved in SQLite
+        self.assertEqual(SensorReading.objects.using('default').count(), 1)
+        self.assertEqual(SensorReading.objects.using(sqlite_alias).count(), 1)
+        
+        synced = SensorReading.objects.using('default').first()
+        self.assertEqual(synced.temperature_c, 19.5)
+
 class SensorEndpointsTest(TestCase):
-    databases = {'default', 'fallback'}
+    databases = {'default', 'fallback', 'sqlite'}
 
     def test_health_check_endpoint(self):
         url = reverse('health_check')

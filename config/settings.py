@@ -83,49 +83,65 @@ TEMPLATES = [
 WSGI_APPLICATION = 'config.wsgi.application'
 
 # Database
-# Default: MySQL (if USE_SQLITE is False/not set) or SQLite (if USE_SQLITE is True).
-use_sqlite = os.getenv('USE_SQLITE', 'False').lower() in ('true', '1', 'yes')
+# Modes: 'both' (MySQL and SQLite simultaneously), 'mysql' (only MySQL with SQLite failover), 'sqlite' (only SQLite)
+raw_storage_mode = os.getenv('DB_STORAGE_MODE', '').strip().lower()
 
-if use_sqlite:
+if raw_storage_mode:
+    if raw_storage_mode in ('both', 'dual', 'all', 'mysql,sqlite', 'sqlite,mysql'):
+        DB_STORAGE_MODE = 'both'
+    elif raw_storage_mode in ('sqlite', 'sqlite3'):
+        DB_STORAGE_MODE = 'sqlite'
+    else:
+        DB_STORAGE_MODE = 'mysql'
+else:
+    # Backwards compatibility with USE_SQLITE
+    use_sqlite_legacy = os.getenv('USE_SQLITE', 'False').lower() in ('true', '1', 'yes')
+    DB_STORAGE_MODE = 'sqlite' if use_sqlite_legacy else 'mysql'
+
+sqlite_config = {
+    'ENGINE': 'django.db.backends.sqlite3',
+    'NAME': BASE_DIR / 'db.sqlite3',
+}
+
+mysql_config = {
+    'ENGINE': 'django.db.backends.mysql',
+    'NAME': os.getenv('DB_NAME', 'sentinela'),
+    'USER': os.getenv('DB_USER', 'root'),
+    'PASSWORD': os.getenv('DB_PASSWORD', ''),
+    'HOST': os.getenv('DB_HOST', '127.0.0.1'),
+    'PORT': os.getenv('DB_PORT', '3306'),
+    'OPTIONS': {
+        'charset': 'utf8mb4',
+        'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
+    }
+}
+
+if DB_STORAGE_MODE == 'sqlite':
     DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
-        },
-        'fallback': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
-        }
+        'default': sqlite_config,
+        'fallback': sqlite_config,
+        'sqlite': sqlite_config,
     }
 else:
     DATABASES = {
-        'default': {
-            'ENGINE': 'django.db.backends.mysql',
-            'NAME': os.getenv('DB_NAME', 'sentinela'),
-            'USER': os.getenv('DB_USER', 'root'),
-            'PASSWORD': os.getenv('DB_PASSWORD', ''),
-            'HOST': os.getenv('DB_HOST', '127.0.0.1'),
-            'PORT': os.getenv('DB_PORT', '3306'),
-            'OPTIONS': {
-                'charset': 'utf8mb4',
-                'init_command': "SET sql_mode='STRICT_TRANS_TABLES'",
-            }
-        },
-        'fallback': {
-            'ENGINE': 'django.db.backends.sqlite3',
-            'NAME': BASE_DIR / 'db.sqlite3',
-        }
+        'default': mysql_config,
+        'fallback': sqlite_config,
+        'sqlite': sqlite_config,
     }
 
 # SQLite test override to speed up automated tests
 if 'test' in sys.argv:
     DATABASES['default'] = {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'NAME': ':memory:',
     }
     DATABASES['fallback'] = {
         'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+        'NAME': ':memory:',
+    }
+    DATABASES['sqlite'] = {
+        'ENGINE': 'django.db.backends.sqlite3',
+        'NAME': ':memory:',
     }
 
 # Password validation
