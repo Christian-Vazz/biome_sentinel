@@ -46,20 +46,29 @@ def main():
     else:
         python_exe = os.path.join(venv_dir, "bin", "python")
 
-    # 2. Check port and start server
-    host = "127.0.0.1"
+    # 2. Apply database migrations
+    print("[+] Verificando e aplicando migracoes nos bancos de dados...")
+    try:
+        subprocess.run([python_exe, "manage.py", "migrate", "--noinput"], check=False)
+        subprocess.run([python_exe, "manage.py", "migrate", "--database=fallback", "--noinput"], check=False)
+    except Exception as e:
+        print(f"[-] Aviso ao aplicar migracoes: {e}")
+
+    # 3. Check port and start server
+    bind_host = "0.0.0.0"
+    check_host = "127.0.0.1"
     port = 8000
     
     # Try to find a free port if 8000 is occupied
-    while not check_port_free(host, port):
+    while not check_port_free(check_host, port):
         print(f"Porta {port} ocupada. Tentando proxima...")
         port += 1
         
-    url = f"http://{host}:{port}/"
+    url = f"http://127.0.0.1:{port}/"
     print(f"\n[+] Iniciando o servidor Django na porta {port}...")
     
     # Launch django server in a separate process
-    django_proc = subprocess.Popen([python_exe, "manage.py", "runserver", f"{host}:{port}"])
+    django_proc = subprocess.Popen([python_exe, "manage.py", "runserver", f"{bind_host}:{port}"])
     
     # 3. Wait for server and open browser
     print("[+] Aguardando inicializacao do servidor...")
