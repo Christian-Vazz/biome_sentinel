@@ -17,8 +17,8 @@
  */
 
 // --- CONFIGURAÇÃO DE REDE WI-FI ---
-const char* ssid = "VALDIR_2G.";
-const char* password = "11095622VA";
+const char* ssid = "arielynapoles";
+const char* password = "napoles06";
 
 // Rede de emergência (Modo Access Point) caso não consiga conectar
 const char* ap_ssid = "SENTINELA_ESP32";
