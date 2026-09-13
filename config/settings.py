@@ -177,9 +177,9 @@ STATIC_ROOT = BASE_DIR / 'staticfiles'
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 
 # ESP32 & Sensors Config (Loaded from .env)
-ESP32_API_BASE_URL = os.getenv('ESP32_API_BASE_URL', 'http://192.168.1.28')
+ESP32_API_BASE_URL = os.getenv('ESP32_API_BASE_URL')
 ESP32_DATA_ENDPOINT = os.getenv('ESP32_DATA_ENDPOINT', '/dados')
-ESP32_TIMEOUT_SECONDS = int(os.getenv('ESP32_TIMEOUT_SECONDS', '2'))
+ESP32_TIMEOUT_SECONDS = float(os.getenv('ESP32_TIMEOUT_SECONDS', '0.5'))
 
 DEFAULT_GAS_LIMIT = float(os.getenv('DEFAULT_GAS_LIMIT', '400.0'))
 TEMPERATURE_ALERT_LIMIT = float(os.getenv('TEMPERATURE_ALERT_LIMIT', '30.0'))

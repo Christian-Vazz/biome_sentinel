@@ -17,8 +17,11 @@
  */
 
 // --- CONFIGURAÇÃO DE REDE WI-FI ---
-const char* ssid = "arielynapoles";
-const char* password = "napoles06";
+// const char* ssid = "arielynapoles";
+// const char* password = "napoles06";
+
+const char* ssid = "VALDIR_2G.";
+const char* password = "11095622VA";
 
 // Rede de emergência (Modo Access Point) caso não consiga conectar
 const char* ap_ssid = "SENTINELA_ESP32";
@@ -36,9 +39,9 @@ DHT dht(PIN_DHT, DHTTYPE);
 WebServer server(80);
 
 // --- CONFIGURAÇÕES DE LIMITES E AMOSTRAGEM ---
-const int LIMITE_GAS_PADRAO = 400; // Limite de gás (escala 0-1023)
-const int INTERVALO_LEITURA_MS = 1000; // Ciclo de atualização
-const int INTERVALO_DHT_MS = 2000;     // Ciclo mínimo do DHT11
+const int LIMITE_GAS_PADRAO = 200; // Limite de gás (escala 0-1023)
+const int INTERVALO_LEITURA_MS = 500; // Ciclo de atualização
+const int INTERVALO_DHT_MS = 500;     // Ciclo mínimo do DHT11
 
 // --- VARIÁVEIS DE ESTADO DO SENSOR ---
 int valorGas = 0;
