@@ -35,6 +35,7 @@ if '*' not in ALLOWED_HOSTS and DEBUG:
     ALLOWED_HOSTS.append('localhost')
     ALLOWED_HOSTS.append('127.0.0.1')
     ALLOWED_HOSTS.append('0.0.0.0')
+    ALLOWED_HOSTS.append('*')
 
 
 # Application definition
@@ -179,9 +180,10 @@ DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
 # ESP32 & Sensors Config (Loaded from .env)
 ESP32_API_BASE_URL = os.getenv('ESP32_API_BASE_URL')
 ESP32_DATA_ENDPOINT = os.getenv('ESP32_DATA_ENDPOINT', '/dados')
+
 ESP32_TIMEOUT_SECONDS = float(os.getenv('ESP32_TIMEOUT_SECONDS', '0.5'))
 
-DEFAULT_GAS_LIMIT = float(os.getenv('DEFAULT_GAS_LIMIT', '400.0'))
-TEMPERATURE_ALERT_LIMIT = float(os.getenv('TEMPERATURE_ALERT_LIMIT', '30.0'))
+DEFAULT_GAS_LIMIT = float(os.getenv('DEFAULT_GAS_LIMIT'))
+TEMPERATURE_ALERT_LIMIT = float(os.getenv('TEMPERATURE_ALERT_LIMIT'))
 HUMIDITY_MIN_LIMIT = float(os.getenv('HUMIDITY_MIN_LIMIT', '40.0'))
 

@@ -1,0 +1,2 @@
+ativar ambiente virtual venv: .\venv\Scripts\activate
+executar sistema e botar no ar:py launcher.py
